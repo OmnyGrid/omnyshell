@@ -1,3 +1,56 @@
+## 1.69.0
+
+### Added
+
+- **System commands in the interactive shell.** Seven new `:` commands do
+  everyday system work on the node, the same way on macOS, Linux and
+  Windows (where they run PowerShell, whatever the session's shell). They
+  work over a Hub connection, in `omnyshell local`, and in the web client.
+  They send shell text to the node, so older nodes support them too.
+  - `:find [dir] [pattern]`: find files by name, `--ext`, `--path`, `--type`
+    and `--depth`. Dot-entries are skipped unless `--hidden`, and results are
+    capped by `--limit`.
+  - `:ps [filter]`: list processes, filtered by name or `/regex/`, `-u user`,
+    `--mine` or `--pid` (a process and its children), sorted by cpu, mem,
+    pid or name.
+  - `:kill <pid|name>...`: stop processes. Names match executables exactly
+    and are confirmed first unless `-y`. Use `--force`/`-9` or `--signal`.
+    PIDs 0, 1 and 4 are refused.
+  - `:ips`: show the node's local addresses, each labelled loopback,
+    link-local, private or global, and its public address, which the node
+    looks up from api.ipify.org or ifconfig.me. `--local`, `--public`, `-4`,
+    `-6` and `--all` narrow the output.
+  - `:env [list|get|set|unset]` and `:path [list|add|remove|set]`: inspect and
+    change variables and `PATH` entries.
+    - By default a change applies to this session only.
+    - `--permanent` also saves it to the node profile
+      (`~/.omnyshell/profile.yaml`), which every new session reads.
+    - `--os` also saves it for shells outside omnyshell: a managed block in
+      `~/.zshrc`, `~/.bashrc` or `~/.profile`, or the Windows user environment.
+    - `:env list` hides values that look secret unless `--show`. `:path list`
+      flags `[missing]` and `[dup]` entries.
+  - `:pkg install|remove|upgrade|search|list|info|which`: manage software with
+    the node's package manager: brew, apt, dnf, yum, pacman, zypper, apk,
+    winget, scoop or choco.
+    - Changes are confirmed first unless `-y`.
+    - On Linux they use `sudo` when you are not root. They run in the live
+      shell when possible, so sudo can ask for a password.
+- **TAB completes `:` command names.**
+- **`omnyshell node profile env list|set|remove`** and
+  **`omnyshell node profile path list|add|remove`** edit the node profile
+  directly on the node.
+- **Library additions:**
+  - `LocalCommandContext` gains:
+    - `exec`, which runs a script on the node, and `nodeExec`, which a host
+      sets to run scripts somewhere other than through the client.
+    - `captureInSession`, which runs a command in the live shell quietly.
+    - `terminalWidth`.
+  - `LocalCommand.quotedArgs` opts a command into quote-aware argument
+    splitting (`splitCommandLine`).
+  - `InteractiveShellController.runAgentCommand` takes `quiet:`.
+  - `localExec` runs one command on a local `ShellBackend`.
+  - `NodeProfile` gains `readRaw`, `writeEnv` and `removeEnv`.
+
 ## 1.68.0
 
 ### Added

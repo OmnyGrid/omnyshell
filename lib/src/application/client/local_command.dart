@@ -12,7 +12,17 @@ import 'client_runtime.dart';
 import 'hub_info_view.dart';
 import 'remote_path.dart';
 import 'remote_session.dart';
+import 'system/command_line.dart';
+import 'system/env_command.dart';
+import 'system/find_command.dart';
+import 'system/ips_command.dart';
+import 'system/kill_command.dart';
+import 'system/path_command.dart';
+import 'system/pkg_command.dart';
+import 'system/ps_command.dart';
 import 'tunnel_http_options.dart';
+
+export 'system/command_line.dart' show splitCommandLine;
 
 /// The captured result of running a command in the host's interactive session
 /// (see [LocalCommandContext.runInSession]).
@@ -25,6 +35,15 @@ class SessionCommandResult {
   /// The command's captured output (stdout + stderr, marker-stripped).
   final String output;
 }
+
+/// Runs [command] once on a node under [shellFamily]'s interpreter, in [cwd]
+/// (the node's default when `null`). See [LocalCommandContext.nodeExec].
+typedef NodeExec =
+    Future<ExecResult> Function(
+      String command, {
+      ShellFamily? shellFamily,
+      String? cwd,
+    });
 
 /// Runtime context passed to a [LocalCommand].
 ///
@@ -90,6 +109,23 @@ class LocalCommandContext {
   /// back to a one-off exec.
   final Future<SessionCommandResult> Function(String command)? runInSession;
 
+  /// Runs [command] in the host's current interactive shell session like
+  /// [runInSession], but **quietly**: the output is captured for the caller and
+  /// never shown. Used by `:env`/`:path` to read and change the live session's
+  /// environment (`export`/`$env:`/`set`) and render the result themselves.
+  /// `null` when there is no live interactive session to run in; callers then
+  /// report that a session-scoped change is unavailable.
+  final Future<SessionCommandResult> Function(String command)? captureInSession;
+
+  /// Runs [command] as a one-off exec on the node (or, in local mode, on this
+  /// machine) — see [exec], which falls back to [client] when this is `null`.
+  /// Local mode wires it to a local process backend, since there is no client.
+  final NodeExec? nodeExec;
+
+  /// The terminal width in columns, for commands that size tables to it (e.g.
+  /// `:ps`). `null` when the host has no terminal; commands assume 120.
+  final int Function()? terminalWidth;
+
   /// Registers [handler] to run when the user presses Ctrl-C while this command
   /// is executing (e.g. so the AI agent can offer to abort), or clears it with
   /// `null`. The host only invokes the handler when no remote command is in
@@ -134,6 +170,9 @@ class LocalCommandContext {
     this.printAbove,
     this.registry,
     this.runInSession,
+    this.captureInSession,
+    this.nodeExec,
+    this.terminalWidth,
     this.onInterruptRequest,
     this.horizontalRule,
     this.runFullScreen,
@@ -144,6 +183,38 @@ class LocalCommandContext {
   /// installed in local mode, so this never throws in practice.
   ClientRuntime get requireClient =>
       client ?? (throw StateError('this command requires a Hub connection'));
+
+  /// The command language of the live shell: [shellFamily], else the
+  /// [session]'s, else POSIX. Decides the syntax of session-scoped changes.
+  ShellFamily get effectiveShellFamily =>
+      shellFamily ?? session?.shellFamily ?? ShellFamily.posix;
+
+  /// Runs [command] once on the node under [shellFamily]'s interpreter, in
+  /// [cwd] (the node's default directory when `null`), and returns its result.
+  ///
+  /// Uses [nodeExec] when the host set one (local mode), otherwise the
+  /// [client]'s exec channel to [node]. Throws [StateError] when neither is
+  /// available.
+  Future<ExecResult> exec(
+    String command, {
+    ShellFamily? shellFamily,
+    String? cwd,
+  }) {
+    final run = nodeExec;
+    if (run != null) {
+      return run(command, shellFamily: shellFamily, cwd: cwd);
+    }
+    final c = client;
+    if (c == null) {
+      throw StateError('no node to run commands on');
+    }
+    return c.execute(
+      nodeId: node.id.value,
+      command: command,
+      shellFamily: shellFamily,
+      cwd: cwd,
+    );
+  }
 
   /// Whether a command requested the session to end.
   bool get exitRequested => _exitRequested;
@@ -178,6 +249,11 @@ abstract class LocalCommand {
   /// Optional multi-line usage/help text shown under the listing by `:help`.
   String? get usage => null;
 
+  /// Whether the command line is split honoring `'…'`/`"…"` quotes (see
+  /// [splitCommandLine]) rather than on bare whitespace. Opt-in, because
+  /// free-text commands (`:ai what's running?`) must keep apostrophes as typed.
+  bool get quotedArgs => false;
+
   /// Runs the command with parsed [args].
   Future<void> run(LocalCommandContext context, List<String> args);
 
@@ -208,7 +284,7 @@ class LocalCommandRegistry {
   /// `FileTransferCommands` extension in `file_transfer_commands.dart`).
   factory LocalCommandRegistry.withDefaults() {
     final registry = LocalCommandRegistry();
-    for (final command in _builtIns) {
+    for (final command in [..._builtIns, ..._systemCommands()]) {
       registry.register(command);
     }
     return registry;
@@ -224,7 +300,7 @@ class LocalCommandRegistry {
   /// (those operate against a remote node).
   factory LocalCommandRegistry.withLocalDefaults() {
     final registry = LocalCommandRegistry();
-    for (final command in _localBuiltIns) {
+    for (final command in [..._localBuiltIns, ..._systemCommands()]) {
       registry.register(command);
     }
     return registry;
@@ -271,16 +347,46 @@ class LocalCommandRegistry {
   Future<bool> handle(String line, LocalCommandContext context) async {
     final trimmed = line.trimLeft();
     if (!trimmed.startsWith(':')) return false;
-    final parts = trimmed.substring(1).trim().split(RegExp(r'\s+'));
+    final body = trimmed.substring(1).trim();
+    final parts = body.split(RegExp(r'\s+'));
     if (parts.isEmpty || parts.first.isEmpty) return true;
     final command = _byName[parts.first];
     if (command == null) {
       context.writeLine('Unknown command: :${parts.first}');
       return true;
     }
-    await command.run(context, parts.sublist(1));
+    final args = command.quotedArgs
+        ? splitCommandLine(body.substring(parts.first.length))
+        : parts.sublist(1);
+    await command.run(context, args);
     return true;
   }
+
+  /// TAB-completion candidates for a `:`-prefixed [word] in command position:
+  /// every registered name and alias it prefixes, each with its `:`. Empty when
+  /// [word] does not start with `:`.
+  List<String> completeCommandName(String word) {
+    if (!word.startsWith(':')) return const [];
+    final prefix = word.substring(1);
+    return [
+      for (final name in _byName.keys.toList()..sort())
+        if (name.startsWith(prefix)) ':$name',
+    ];
+  }
+
+  /// The commands every registry carries: the browser-safe system commands
+  /// (`:find`, `:path`, `:env`, `:pkg`, `:ps`, `:kill`, `:ips`). Built fresh per
+  /// registry, unlike [_builtIns], because `:pkg` caches the package manager it
+  /// detects per node and that state must not leak between sessions.
+  static List<LocalCommand> _systemCommands() => [
+    FindCommand(),
+    PathCommand(),
+    EnvCommand(),
+    PkgCommand(),
+    PsCommand(),
+    KillCommand(),
+    IpsCommand(),
+  ];
 
   static final List<LocalCommand> _builtIns = [
     _HelpCommand(),

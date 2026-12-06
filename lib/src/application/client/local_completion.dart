@@ -6,7 +6,44 @@ import '../../domain/backend/shell_backend.dart';
 import '../../domain/backend/shell_family.dart';
 import '../../domain/backend/shell_request.dart';
 import '../../domain/entities/session.dart';
+import 'client_runtime.dart' show ExecResult;
 import 'shell_dialect.dart';
+
+/// Runs [command] once as a [SessionMode.exec] on a local [backend] under
+/// [shellFamily]'s interpreter (the backend's default when `null`), in [cwd],
+/// and returns everything it printed and its exit code.
+///
+/// Local mode's counterpart to `ClientRuntime.execute`: `omnyshell local`
+/// wires it into `LocalCommandContext.nodeExec`, so the system `:` commands
+/// (`:ps`, `:find`, …) run on this machine exactly as they would on a node.
+Future<ExecResult> localExec(
+  ShellBackend backend,
+  String command, {
+  ShellFamily? shellFamily,
+  String? cwd,
+}) async {
+  final session = await backend.start(
+    ShellRequest(
+      mode: SessionMode.exec,
+      command: command,
+      cwd: cwd,
+      shellFamily: shellFamily,
+    ),
+  );
+  await session.closeStdin();
+  // Read both streams to EOF before taking the exit code, so no output still
+  // buffered when the process exits is lost (see [localCompletionCandidates]).
+  Future<Uint8List> drain(Stream<Uint8List> s) => s
+      .fold<BytesBuilder>(BytesBuilder(copy: false), (b, c) => b..add(c))
+      .then((b) => b.takeBytes());
+  final out = drain(session.stdout);
+  final err = drain(session.stderr);
+  return ExecResult(
+    stdout: await out,
+    stderr: await err,
+    exitCode: await session.exitCode,
+  );
+}
 
 /// The most candidates a single TAB completion will return, so a huge directory
 /// cannot flood the terminal. Matches the remote completion cap.

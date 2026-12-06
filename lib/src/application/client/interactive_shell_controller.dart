@@ -117,6 +117,11 @@ class InteractiveShellController {
   Completer<ShellRunResult>? _agentRun;
   BytesBuilder? _agentCapture;
 
+  /// Whether the active [runAgentCommand] was started with `quiet: true`: its
+  /// output is captured for the caller only, never shown to the user (e.g.
+  /// `:env` reading the session's environment to format it itself).
+  bool _agentQuiet = false;
+
   /// Drops the shell's prompts and its echo of the lines it reads, for a
   /// dialect whose shell writes them ([ShellDialect.echoesInput]); `null`
   /// otherwise. A resumed session's init line ran in an earlier connection,
@@ -196,7 +201,7 @@ class InteractiveShellController {
     _session.grantWindow(bytes.length);
     final scan = _marker.feed(_echo?.filter(bytes) ?? bytes);
     if (scan.output.isNotEmpty) {
-      onOutput(scan.output);
+      if (!_agentQuiet) onOutput(scan.output);
       _agentCapture?.add(scan.output);
     }
     if (scan.cwd != null) {
@@ -224,7 +229,7 @@ class InteractiveShellController {
   void _onStderr(Uint8List bytes) {
     if (_ended || _session.wasDetached || bytes.isEmpty) return;
     _session.grantWindow(bytes.length);
-    (onStderr ?? onOutput)(bytes);
+    if (!_agentQuiet) (onStderr ?? onOutput)(bytes);
     // Tee stderr into an active agent capture so the model sees error text too.
     _agentCapture?.add(bytes);
   }
@@ -233,6 +238,7 @@ class InteractiveShellController {
     final run = _agentRun;
     if (run == null) return;
     _agentRun = null;
+    _agentQuiet = false;
     final output = _agentCapture?.takeBytes() ?? Uint8List(0);
     _agentCapture = null;
     if (!run.isCompleted) run.complete(ShellRunResult(output, exitCode));
@@ -277,8 +283,10 @@ class InteractiveShellController {
   ///
   /// Rejects if the session has ended or a command is already in flight. The
   /// command's output still streams to [onOutput]/[onStderr] (the user sees it)
-  /// while it is also captured for the caller.
-  Future<ShellRunResult> runAgentCommand(String line) {
+  /// while it is also captured for the caller — unless [quiet], which captures
+  /// it only: used by local commands that read session state (`:env`, `:path`)
+  /// and render it themselves, or apply a change that prints nothing.
+  Future<ShellRunResult> runAgentCommand(String line, {bool quiet = false}) {
     if (_ended) {
       return Future.error(StateError('session has ended'));
     }
@@ -290,6 +298,7 @@ class InteractiveShellController {
     }
     final completer = Completer<ShellRunResult>();
     _agentRun = completer;
+    _agentQuiet = quiet;
     _agentCapture = BytesBuilder(copy: false);
     _inFlight = true;
     onPassthrough(true);
@@ -324,6 +333,7 @@ class InteractiveShellController {
     final run = _agentRun;
     if (run != null && !run.isCompleted) {
       _agentRun = null;
+      _agentQuiet = false;
       _agentCapture = null;
       run.completeError(StateError('session ended during command'));
     }

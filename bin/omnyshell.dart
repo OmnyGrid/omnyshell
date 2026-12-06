@@ -24,6 +24,10 @@ import 'package:omnyshell/omnyshell_hub.dart';
 import 'package:omnyshell/omnyshell_node.dart';
 import 'package:omnyshell/src/application/client/drive/workspace_layout.dart';
 import 'package:omnyshell/src/application/client/hub_info_view.dart';
+import 'package:omnyshell/src/application/client/system/path_command.dart'
+    show addPathEntry, removePathEntry, splitPathValue;
+import 'package:omnyshell/src/application/client/system/system_support.dart'
+    show NodeOs;
 import 'package:omnyshell/src/application/client/tunnel_http_options.dart';
 import 'package:omnyshell/src/application/update/installation.dart';
 import 'package:omnyshell/src/application/update/latest_version.dart';
@@ -2617,6 +2621,8 @@ Future<void> _runProfileSync({
 class NodeProfileCommand extends Command<void> {
   NodeProfileCommand() {
     addSubcommand(NodeProfileSyncCommand());
+    addSubcommand(NodeProfileEnvCommand());
+    addSubcommand(NodeProfilePathCommand());
   }
 
   @override
@@ -2665,6 +2671,239 @@ class NodeProfileSyncCommand extends Command<void> {
       shell: _resolveNodeShell(args['shell'] as String?),
       assumeYes: args['yes'] as bool,
     );
+  }
+}
+
+/// Adds the `--profile` option shared by the `node profile env|path`
+/// subcommands.
+void _addProfileOption(ArgParser parser) => parser.addOption(
+  'profile',
+  help: 'Profile path (default ~/.omnyshell/profile.yaml)',
+);
+
+/// The profile path a `node profile env|path` subcommand was given.
+String _profilePathArg(ArgResults args) =>
+    (args['profile'] as String?) ?? NodeProfile.defaultPath();
+
+/// The single positional [what] of a `node profile` subcommand, or a usage
+/// error naming it.
+List<String> _profileArgs(ArgResults args, int count, String what) {
+  final rest = args.rest;
+  if (rest.length != count) throw _CliError('expected $what');
+  return rest;
+}
+
+/// Runs a profile read or edit [op], turning the `FormatException` a malformed
+/// profile raises into a [_CliError] (`error: "env" in … must be a mapping`)
+/// instead of an uncaught stack trace. Used by every `node profile env|path`
+/// subcommand.
+T _profileOp<T>(T Function() op) {
+  try {
+    return op();
+  } on FormatException catch (e) {
+    throw _CliError(e.message);
+  }
+}
+
+/// Note printed after a profile edit: who sees it and when.
+const _profileAppliesNote =
+    'A running node applies it to new sessions; open sessions keep theirs.';
+
+/// `omnyshell node profile env …` — the profile's environment variables.
+class NodeProfileEnvCommand extends Command<void> {
+  NodeProfileEnvCommand() {
+    addSubcommand(_NodeProfileEnvListCommand());
+    addSubcommand(_NodeProfileEnvSetCommand());
+    addSubcommand(_NodeProfileEnvRemoveCommand());
+  }
+
+  @override
+  String get name => 'env';
+
+  @override
+  String get description =>
+      'List, set or remove variables applied to every session on this node.';
+}
+
+class _NodeProfileEnvListCommand extends Command<void> {
+  _NodeProfileEnvListCommand() {
+    _addProfileOption(argParser);
+  }
+
+  @override
+  String get name => 'list';
+
+  @override
+  String get description => 'List the profile variables, as written.';
+
+  @override
+  Future<void> run() async {
+    final path = _profilePathArg(argResults!);
+    final env = _profileOp(() => NodeProfile.readRaw(path));
+    if (env.isEmpty) {
+      stdout.writeln('No variables in $path');
+      return;
+    }
+    for (final e in env.entries) {
+      stdout.writeln('${e.key}=${e.value}');
+    }
+  }
+}
+
+class _NodeProfileEnvSetCommand extends Command<void> {
+  _NodeProfileEnvSetCommand() {
+    _addProfileOption(argParser);
+  }
+
+  @override
+  String get name => 'set';
+
+  @override
+  String get description =>
+      r'Set a variable (values may reference others: ${HOME}/bin).';
+
+  @override
+  String get invocation => 'omnyshell node profile env set <NAME> <VALUE>';
+
+  @override
+  Future<void> run() async {
+    final [name, value] = _profileArgs(argResults!, 2, 'NAME VALUE');
+    if (!RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$').hasMatch(name)) {
+      throw _CliError('not a variable name: $name');
+    }
+    final path = _profilePathArg(argResults!);
+    _profileOp(() => NodeProfile.writeEnv(path, name, value));
+    stdout.writeln('Set $name in $path');
+    stdout.writeln(_profileAppliesNote);
+  }
+}
+
+class _NodeProfileEnvRemoveCommand extends Command<void> {
+  _NodeProfileEnvRemoveCommand() {
+    _addProfileOption(argParser);
+  }
+
+  @override
+  String get name => 'remove';
+
+  @override
+  List<String> get aliases => const ['rm', 'unset'];
+
+  @override
+  String get description => 'Remove a variable from the profile.';
+
+  @override
+  String get invocation => 'omnyshell node profile env remove <NAME>';
+
+  @override
+  Future<void> run() async {
+    final [name] = _profileArgs(argResults!, 1, 'NAME');
+    final path = _profilePathArg(argResults!);
+    if (!_profileOp(() => NodeProfile.removeEnv(path, name))) {
+      stdout.writeln('$name is not in $path');
+      return;
+    }
+    stdout.writeln('Removed $name from $path');
+    stdout.writeln(_profileAppliesNote);
+  }
+}
+
+/// `omnyshell node profile path …` — the profile's `PATH`, entry by entry.
+class NodeProfilePathCommand extends Command<void> {
+  NodeProfilePathCommand() {
+    addSubcommand(_NodeProfilePathListCommand());
+    addSubcommand(_NodeProfilePathEditCommand(add: true));
+    addSubcommand(_NodeProfilePathEditCommand(add: false));
+  }
+
+  @override
+  String get name => 'path';
+
+  @override
+  String get description => "List or edit the profile's PATH entries.";
+}
+
+class _NodeProfilePathListCommand extends Command<void> {
+  _NodeProfilePathListCommand() {
+    _addProfileOption(argParser);
+  }
+
+  @override
+  String get name => 'list';
+
+  @override
+  String get description => "List the profile's PATH entries, as written.";
+
+  @override
+  Future<void> run() async {
+    final path = _profilePathArg(argResults!);
+    final value = _profileOp(() => NodeProfile.readRaw(path))['PATH'];
+    if (value == null) {
+      stdout.writeln("$path sets no PATH (sessions inherit the node's own).");
+      return;
+    }
+    final os = NodeOs.of(Platform.operatingSystem);
+    final entries = splitPathValue(value, os);
+    for (var i = 0; i < entries.length; i++) {
+      stdout.writeln('${'${i + 1}'.padLeft(4)}  ${entries[i]}');
+    }
+  }
+}
+
+/// `node profile path add|remove <DIR>`: one class, as the two differ only in
+/// the entry edit applied.
+class _NodeProfilePathEditCommand extends Command<void> {
+  _NodeProfilePathEditCommand({required this.add}) {
+    _addProfileOption(argParser);
+    if (add) {
+      argParser.addFlag(
+        'append',
+        negatable: false,
+        help: 'Put the directory last instead of first.',
+      );
+    }
+  }
+
+  /// Whether this is `add` (else `remove`).
+  final bool add;
+
+  @override
+  String get name => add ? 'add' : 'remove';
+
+  @override
+  List<String> get aliases => add ? const [] : const ['rm'];
+
+  @override
+  String get description => add
+      ? 'Add a directory to the profile PATH (first, unless --append).'
+      : 'Remove a directory from the profile PATH.';
+
+  @override
+  String get invocation => 'omnyshell node profile path $name <DIR>';
+
+  @override
+  Future<void> run() async {
+    final args = argResults!;
+    final [dir] = _profileArgs(args, 1, 'DIR');
+    final path = _profilePathArg(args);
+    final os = NodeOs.of(Platform.operatingSystem);
+    final current = _profileOp(() => NodeProfile.readRaw(path))['PATH'];
+    if (current == null && !add) {
+      stdout.writeln("$path sets no PATH; $dir comes from the node's own.");
+      return;
+    }
+    // A profile without PATH keeps inheriting the node's through `${PATH}`.
+    final entries = splitPathValue(current ?? r'${PATH}', os);
+    final next = add
+        ? addPathEntry(entries, dir, os, front: !(args['append'] as bool))
+        : removePathEntry(entries, dir, os);
+    if (!add && next.length == entries.length) {
+      stdout.writeln('$dir is not in the PATH of $path');
+      return;
+    }
+    _profileOp(() => NodeProfile.writePath(path, next.join(os.pathSeparator)));
+    stdout.writeln('${add ? 'Added' : 'Removed'} $dir in $path');
+    stdout.writeln(_profileAppliesNote);
   }
 }
 
@@ -4079,6 +4318,19 @@ Future<int> _runInteractiveSession({
               );
             }
           : null,
+      // `:env`/`:path` read and change the live shell's environment quietly.
+      // POSIX and PowerShell only: their markers report the exit code, so a
+      // rejected change is noticed (cmd's does not).
+      captureInSession: interactive && session.shellFamily != ShellFamily.cmd
+          ? (command) async {
+              final r = await controller.runAgentCommand(command, quiet: true);
+              return SessionCommandResult(
+                exitCode: r.exitCode,
+                output: utf8.decode(r.output, allowMalformed: true),
+              );
+            }
+          : null,
+      terminalWidth: _terminalWidth,
       // A running local command (the AI agent) can capture Ctrl-C to offer an
       // abort; cleared when it finishes. While it owns the screen, hide the idle
       // shell prompt so it doesn't flash between the agent's lines; restore it
@@ -4127,6 +4379,10 @@ Future<int> _runInteractiveSession({
         // a prompt is awaiting an answer.)
         if (controller.inFlight) {
           return const <String>[];
+        }
+        // `:` commands are local: complete their names here, not on the node.
+        if (isCommand && word.startsWith(':')) {
+          return registry.completeCommandName(word);
         }
         try {
           // Run the candidate generator as a one-off exec in the session's
@@ -4606,6 +4862,29 @@ Future<int> _runLocalInteractiveSession({
             );
           }
         : null,
+    // `:env`/`:path` read and change the live shell's environment quietly.
+    // Not in cmd, as in connect mode: its marker reports no exit code (a
+    // rejected change would go unnoticed) and `set "…"` expands `%VAR%` in
+    // the value.
+    captureInSession: interactive && session.shellFamily != ShellFamily.cmd
+        ? (command) async {
+            final r = await controller.runAgentCommand(command, quiet: true);
+            return SessionCommandResult(
+              exitCode: r.exitCode,
+              output: utf8.decode(r.output, allowMalformed: true),
+            );
+          }
+        : null,
+    // There is no client in local mode: the system `:` commands (`:ps`,
+    // `:find`, …) run their scripts on this machine through the same backend
+    // TAB completion uses.
+    nodeExec: (command, {shellFamily, cwd}) => localExec(
+      completionBackend,
+      command,
+      shellFamily: shellFamily,
+      cwd: cwd,
+    ),
+    terminalWidth: _terminalWidth,
     onInterruptRequest: interactive
         ? (h) {
             agentInterrupt = h;
@@ -4636,6 +4915,9 @@ Future<int> _runLocalInteractiveSession({
     onRaw: (bytes) => controller.sendRaw(_enterToCarriageReturn(bytes)),
     onComplete: (word, isCommand) async {
       if (controller.inFlight) return const <String>[];
+      if (isCommand && word.startsWith(':')) {
+        return registry.completeCommandName(word);
+      }
       try {
         return await localCompletionCandidates(
           completionBackend,

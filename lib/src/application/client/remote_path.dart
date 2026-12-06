@@ -18,6 +18,10 @@ String resolveRemotePath(String path, {required String? cwd}) {
 /// Quotes [s] as a single shell word so it is taken literally on the node.
 String shQuote(String s) => "'${s.replaceAll("'", r"'\''")}'";
 
+/// Quotes [s] as a single-quoted PowerShell literal (embedded `'` doubled), so
+/// it is taken literally (no `$` expansion) by a PowerShell node.
+String psQuote(String s) => "'${s.replaceAll("'", "''")}'";
+
 /// The last path segment of a remote [path] (trailing slashes stripped), used to
 /// name a downloaded archive; falls back to `archive` for a root/empty path.
 String remoteBasename(String path) {

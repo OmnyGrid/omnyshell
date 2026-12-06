@@ -440,6 +440,17 @@ omnyshell node profile sync          # prompts before writing
 omnyshell node profile sync --yes    # write without prompting
 ```
 
+Edit individual entries on the node, or from a session with
+`:env … --permanent` / `:path … --permanent`:
+
+```sh
+omnyshell node profile env list
+omnyshell node profile env set EDITOR vim
+omnyshell node profile env remove EDITOR
+omnyshell node profile path add /opt/tools/bin      # first; --append for last
+omnyshell node profile path remove /opt/tools/bin
+```
+
 Independently of the profile, the node appends the **pub cache `bin`
 directory** — `$PUB_CACHE/bin`, else `~/.pub-cache/bin`
 (`%LOCALAPPDATA%\Pub\Cache\bin` on Windows) — to every session's `PATH` when it
@@ -1100,7 +1111,10 @@ commands and are never sent to the remote shell:
 :help  :info  :node  :host  :os  :arch  :session  :capabilities  :clear
 :hub  :latency  :ping [count]  :whoami  :tree  :download  :upload  :tunnel
 :drive  :ide  :ai  :detach  :exit
+:find  :ps  :kill  :ips  :env  :path  :pkg
 ```
+
+TAB completes `:` command names.
 
 `:hub` describes the Hub you are connected through (version, OS, uptime,
 activity); `:info` includes the Hub's version.
@@ -1112,6 +1126,51 @@ The same `:command` system powers `omnyshell local`, where the Hub-only commands
 (`:hub`, `:latency`, `:ping`, `:tunnel`, `:detach`, `:tree`, `:download`,
 `:upload`, `:drive`) are hidden since there is nothing remote to reach. `:ide` works in both
 modes (it edits the local filesystem).
+
+### System commands
+
+These commands do everyday system work on the node. They behave the same on
+macOS, Linux and Windows nodes: on Windows they always run PowerShell, even
+from a `cmd` or Git Bash session. In `omnyshell local` they act on this
+machine. Run `:help` to see every option.
+
+```text
+:find src --ext dart,yaml          # files by extension below src/
+:find conf --type d --depth 2      # directories whose name contains "conf"
+:ps node --sort mem                # processes matching "node", biggest first
+:ps --mine -n 0                    # all of your own processes
+:kill 4182 --force                 # SIGKILL one PID
+:kill python3                      # every python3 process (asks to confirm first)
+:ips                               # local addresses and the public address
+:env list AWS                      # variables matching AWS (secrets hidden)
+:env set EDITOR vim --permanent    # this session and every new session
+:path add ~/.cargo/bin             # PATH entry for this session
+:path add /opt/tools/bin --os      # also for shells outside omnyshell
+:pkg install ripgrep               # brew / apt / dnf / … / winget / scoop / choco
+:pkg search ripgrep
+```
+
+**Where `:env` and `:path` changes apply:**
+
+- **No flag:** the live session.
+- **`--permanent`:** the live session, plus the node profile
+  (`~/.omnyshell/profile.yaml`; see
+  [Node environment profile](#node-environment-profile-omnyshellprofileyaml)),
+  which every new omnyshell session on that node reads.
+- **`--os`:** everything `--permanent` does, plus shells outside omnyshell:
+  - On POSIX it writes a block marked `# >>> omnyshell >>>` in `~/.zshrc`,
+    `~/.bashrc` or `~/.profile`.
+  - On Windows it writes the user environment.
+
+A session change needs an interactive POSIX or PowerShell session. In `cmd`
+sessions and non-interactive runs, use `--permanent`.
+
+**How `:pkg` runs commands:**
+
+- It confirms `install`, `remove` and `upgrade` before running them, unless
+  you pass `-y`.
+- On Linux it adds `sudo` when you are not root. It runs the command in your
+  live shell when it can, so `sudo` can ask for your password.
 
 ### The `l` shortcut
 
