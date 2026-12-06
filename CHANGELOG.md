@@ -18,6 +18,9 @@
   - Exec sessions through `cmd` or PowerShell (TAB completion, `:find`,
     `:ps`, the IDE and AI runners) run the same UTF-8 switch before the
     command.
+  - One limit remains, and it comes from `cmd` itself: an interactive `cmd`
+    session (used only when neither bash nor PowerShell is available) now
+    prints UTF-8, but cannot read accented text typed into it.
   - The PowerShell and `cmd` init lines run the switch too, which fixes the
     output of a session on an older node, though not its typed input.
   - The client drops the UTF-8 byte-order mark Windows PowerShell may write

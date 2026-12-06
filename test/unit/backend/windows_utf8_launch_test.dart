@@ -56,12 +56,24 @@ void main() {
   });
 
   group('an exec', () {
-    test('cmd /c gets the switch before the command', () {
-      final l = launch(SessionMode.exec, 'cmd.exe', ['/c', 'dir /b'])!;
-      expect(l.executable, 'cmd.exe');
-      expect(l.args, ['/c', 'chcp 65001 >nul 2>nul& dir /b']);
-      expect(l.wrapped, isFalse);
-      expect(l.environment, isEmpty);
+    test('cmd /c runs the command in a cmd started after the switch', () {
+      final l = launch(SessionMode.exec, 'cmd.exe', [
+        '/c',
+        'dir /b | findstr "a b"',
+      ])!;
+      expect(l.executable, comspec);
+      expect(l.args, [
+        '/d',
+        '/v:on',
+        '/s',
+        '/c',
+        'chcp 65001 >nul 2>nul& !$utf8ExecVariable!',
+      ]);
+      // The command travels in the variable, untouched by the outer parse.
+      expect(l.environment, {
+        utf8ExecVariable: '"cmd.exe" /s /c "dir /b | findstr "a b""',
+      });
+      expect(l.wrapped, isTrue);
     });
 
     test('PowerShell -Command gets the switch as its first statement', () {

@@ -84,20 +84,25 @@ void main() {
     expect('${list.stdout}', isNot(contains('$pid')));
   });
 
+  // Output only: on a UTF-8 console cmd reads each non-ASCII byte from a pipe
+  // as U+FFFD, so accented text cannot be typed into it (see
+  // `windowsUtf8Launch`). PowerShell, the usual Windows shell, has no such
+  // limit; `powershell_session_test.dart` covers its input.
   group('an interactive cmd session', () {
-    test('echoes accented text and reads accented input as UTF-8', () async {
+    test('prints an accented file name as UTF-8', () async {
+      File('${dir.path}\\ação.txt').writeAsStringSync('x');
       final shell = await _CmdSession.start(dir.path);
       addTearDown(shell.close);
       expect(shell.controller.shellFamily, ShellFamily.cmd);
-      final out = await shell.run('echo ação');
-      expect(out.trim(), endsWith('ação'), reason: jsonEncode(out));
+      final out = await shell.run('dir /b');
+      expect(out.trim(), endsWith('ação.txt'), reason: jsonEncode(out));
     });
 
     test('an accented working directory shows in the prompt', () async {
-      Directory('${dir.path}\\ação').createSync();
-      final shell = await _CmdSession.start(dir.path);
+      final accented = Directory('${dir.path}\\ação')..createSync();
+      final shell = await _CmdSession.start(accented.path);
       addTearDown(shell.close);
-      await shell.run('cd ação');
+      await shell.run('cd .');
       expect(shell.prompt?.cwd, endsWith(r'\ação'));
     });
   });
