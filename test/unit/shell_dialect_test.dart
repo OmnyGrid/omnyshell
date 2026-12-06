@@ -74,6 +74,22 @@ void main() {
       expect(dialect.initLine, contains('function prompt'));
     });
 
+    test('init (both forms) puts the session in UTF-8, in pure ASCII', () {
+      for (final line in [dialect.initLine!, dialect.sessionInitLine(marker)]) {
+        expect(line, endsWith(PowerShellDialect.utf8Setup));
+        expect(
+          PowerShellDialect.utf8Setup,
+          contains(r'[Console]::OutputEncoding='),
+        );
+        expect(PowerShellDialect.utf8Setup, contains(r'$OutputEncoding='));
+        // No BOM: the encoding is built with `$false`.
+        expect(line, contains(r'Text.UTF8Encoding $false'));
+        // EchoFilter matches the init line's echo byte for byte; ASCII keeps
+        // that true whatever code page echoes it.
+        expect(line.codeUnits.every((c) => c < 0x80), isTrue);
+      }
+    });
+
     test('full marker emits the token split, never verbatim', () {
       final cmd = dialect.fullMarker(marker);
       final (a, b) = marker.tokenHalves;
@@ -223,8 +239,8 @@ void main() {
     const dialect = CmdShellDialect();
     final marker = CwdMarker('abc');
 
-    test('init shrinks the prompt', () {
-      expect(dialect.initLine, r'prompt $G');
+    test('init switches the console to UTF-8 and shrinks the prompt', () {
+      expect(dialect.initLine, r'chcp 65001>nul & prompt $G');
     });
 
     test('full marker emits cwd via %CD%, token split across set /p', () {

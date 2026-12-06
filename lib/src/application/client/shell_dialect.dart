@@ -185,7 +185,22 @@ class PowerShellDialect extends ShellDialect {
   // sends [sessionInitLine] instead.
   @override
   String? get initLine =>
-      r"function prompt { '' }; $ErrorActionPreference='Continue'";
+      r"function prompt { '' }; $ErrorActionPreference='Continue'; "
+      '$utf8Setup';
+
+  /// Puts the session's console streams — and what PowerShell pipes into
+  /// native programs (`$OutputEncoding`, ASCII by default on Windows
+  /// PowerShell 5.1) — in UTF-8, without a BOM.
+  ///
+  /// A node from 1.70.0 starts its sessions on a UTF-8 console already; on an
+  /// older one a Windows PowerShell would otherwise read and write the OEM code
+  /// page (cp850 on a Portuguese system), garbling accented text both ways.
+  /// Setting the console encoding switches the console's code page too, so
+  /// the session's native programs follow. Pure ASCII, so the echo of the init
+  /// line still matches byte for byte (see `EchoFilter`).
+  static const utf8Setup =
+      r'$OutputEncoding=[Console]::InputEncoding=[Console]::OutputEncoding='
+      r'New-Object Text.UTF8Encoding $false';
 
   /// [initLine] with the prompt made [CwdMarker.promptSentinel] — written as
   /// two concatenated halves, so the echo of this very line does not contain
@@ -197,7 +212,8 @@ class PowerShellDialect extends ShellDialect {
     final mid = sentinel.length ~/ 2;
     return "function prompt { '${sentinel.substring(0, mid)}'+"
         "'${sentinel.substring(mid)}' }; "
-        r"$ErrorActionPreference='Continue'";
+        r"$ErrorActionPreference='Continue'; "
+        '$utf8Setup';
   }
 
   /// PowerShell reading a redirected stdin writes its prompt before every
@@ -356,9 +372,12 @@ class PowerShellDialect extends ShellDialect {
 class CmdShellDialect extends ShellDialect {
   const CmdShellDialect();
 
-  // Shrink the prompt that cmd prints before each piped command to a single `>`.
+  // Put the console in UTF-8 (code page 65001) so cmd and the programs it runs
+  // read and write UTF-8 — an older node leaves it on the OEM page (cp850 on a
+  // Portuguese system), garbling accented text both ways — then shrink the
+  // prompt that cmd prints before each piped command to a single `>`.
   @override
-  String? get initLine => r'prompt $G';
+  String? get initLine => r'chcp 65001>nul & prompt $G';
 
   @override
   String fullMarker(CwdMarker marker) {

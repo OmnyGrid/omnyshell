@@ -65,12 +65,37 @@ void main() {
         shell.expectClean();
       });
 
-      test('a non-ASCII command is not echoed back', () async {
-        // Echoed in the console code page rather than UTF-8: the sentinel
-        // before it still marks the line, whatever its bytes.
+      test('non-ASCII output arrives as UTF-8, not echoed back', () async {
+        // The init line puts the session in UTF-8, so accented text is not
+        // left in the console's OEM code page (cp850 on a Portuguese system).
         final out = await shell.run('Write-Output "ação ✓"');
-        expect(out.trim(), isNotEmpty);
-        expect(out, isNot(contains('Write-Output')));
+        expect(out, 'ação ✓\r\n', reason: jsonEncode(out));
+        shell.expectClean();
+      });
+
+      test('non-ASCII input reaches the shell intact', () async {
+        // Judged by the UTF-8 bytes PowerShell holds, as base64 (ASCII), so
+        // this checks how stdin was read whatever the output encoding.
+        final out = await shell.run(
+          r'$s="ação"; [Convert]::ToBase64String('
+          r'[Text.Encoding]::UTF8.GetBytes($s))',
+        );
+        expect(utf8.decode(base64.decode(out.trim())), 'ação');
+        shell.expectClean();
+      });
+
+      test('a native program prints UTF-8 too', () async {
+        // `cmd /c echo` encodes in the console code page the init line set.
+        final out = await shell.run('cmd /c echo ação');
+        expect(out.trim(), 'ação', reason: jsonEncode(out));
+        shell.expectClean();
+      });
+
+      test('an accented working directory shows in the prompt', () async {
+        Directory('${dir.path}\\ação').createSync();
+        // `cd` (PowerShell's alias) is what makes the client ask for the cwd.
+        await shell.run('cd ação');
+        expect(shell.prompt?.cwd, endsWith(r'\ação'));
         shell.expectClean();
       });
 

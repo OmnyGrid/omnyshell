@@ -1,3 +1,25 @@
+## 1.70.0
+
+### Fixed
+
+- **Accented text from and to Windows nodes.** A Windows shell over pipes
+  (PowerShell, `cmd`, and every exec session) spoke its console's OEM code
+  page (cp850 on a Portuguese system), while clients speak UTF-8. As a result:
+  - output such as `ação` showed up garbled on a macOS or Linux terminal;
+  - accented input (`cd ação`) reached the shell mangled;
+  - an accented working directory broke the prompt and TAB completion.
+
+  Now:
+  - `omnyshell node start` and `omnyshell local` put their console in UTF-8
+    (code page 65001), which every session inherits, and restore the previous
+    code page on exit.
+  - The PowerShell and `cmd` session init lines switch to UTF-8 too, so
+    interactive sessions are fixed even against an older node.
+  - The client drops the UTF-8 byte-order mark Windows PowerShell may write
+    after the switch.
+- **Library:** `useUtf8Console`, `currentConsoleCodePages` and
+  `ConsoleCodePages` are exported from `omnyshell_node.dart`.
+
 ## 1.69.0
 
 ### Added

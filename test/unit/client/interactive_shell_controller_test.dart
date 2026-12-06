@@ -418,6 +418,23 @@ void main() {
       expect(prompts.single.cwd, r'C:\Users\u');
     });
 
+    test('a UTF-8 BOM (switching the encoding) is dropped, accents kept', () {
+      // The init line puts the session in UTF-8; Windows PowerShell may then
+      // write a BOM. It must not reach the terminal nor hide the marker.
+      const bom = [0xEF, 0xBB, 0xBF];
+      build();
+      port.emitStdout(bom);
+      echoSentLinesThen(markerLine(r'C:\Users\u\ação'));
+      return pump().then((_) {
+        expect(output, isEmpty);
+        expect(prompts.single.cwd, r'C:\Users\u\ação');
+        port.emitStderr([...bom, ...utf8.encode('não\n')]);
+        return pump().then((_) {
+          expect(utf8.decode(output), 'não\n');
+        });
+      });
+    });
+
     test('a command\'s echo is dropped, its output kept', () async {
       final c = build();
       echoSentLinesThen(markerLine(r'C:\Users\u'));

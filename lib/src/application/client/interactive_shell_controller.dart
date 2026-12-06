@@ -199,7 +199,8 @@ class InteractiveShellController {
     // Replenish the node's send window for the raw bytes consumed; without this
     // the channel's credit drains and output stalls (e.g. a TUI repainting).
     _session.grantWindow(bytes.length);
-    final scan = _marker.feed(_echo?.filter(bytes) ?? bytes);
+    final clean = _dropBoms(bytes);
+    final scan = _marker.feed(_echo?.filter(clean) ?? clean);
     if (scan.output.isNotEmpty) {
       if (!_agentQuiet) onOutput(scan.output);
       _agentCapture?.add(scan.output);
@@ -226,9 +227,45 @@ class InteractiveShellController {
     }
   }
 
+  /// [bytes] without UTF-8 byte-order marks (`EF BB BF`), for a Windows shell
+  /// (PowerShell, `cmd`); POSIX output passes through untouched.
+  ///
+  /// A Windows PowerShell can write a BOM when its output encoding becomes
+  /// UTF-8 (the session init line, or a script that sets it). Mid-stream it
+  /// is meaningless — an invisible U+FEFF — but it would sit in front of the
+  /// echo and the prompt marker that `EchoFilter`/`CwdMarker` match. Applied
+  /// to each chunk in [_onStdout] and [_onStderr]; a BOM split across chunks
+  /// is left alone (it is a single write, so that does not happen in practice).
+  Uint8List _dropBoms(Uint8List bytes) {
+    if (_session.shellFamily == ShellFamily.posix) return bytes;
+    var i = _indexOfBom(bytes, 0);
+    if (i < 0) return bytes;
+    final out = BytesBuilder(copy: false);
+    var start = 0;
+    while (i >= 0) {
+      out.add(Uint8List.sublistView(bytes, start, i));
+      start = i + 3;
+      i = _indexOfBom(bytes, start);
+    }
+    out.add(Uint8List.sublistView(bytes, start));
+    return out.takeBytes();
+  }
+
+  /// The index of the next `EF BB BF` in [bytes] from [from], or -1.
+  static int _indexOfBom(Uint8List bytes, int from) {
+    for (var i = from; i + 2 < bytes.length; i++) {
+      if (bytes[i] == 0xEF && bytes[i + 1] == 0xBB && bytes[i + 2] == 0xBF) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
   void _onStderr(Uint8List bytes) {
     if (_ended || _session.wasDetached || bytes.isEmpty) return;
     _session.grantWindow(bytes.length);
+    bytes = _dropBoms(bytes);
+    if (bytes.isEmpty) return;
     if (!_agentQuiet) (onStderr ?? onOutput)(bytes);
     // Tee stderr into an active agent capture so the model sees error text too.
     _agentCapture?.add(bytes);
