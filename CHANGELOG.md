@@ -1,3 +1,21 @@
+## 1.70.0
+
+### Fixed
+
+- **Accented text on macOS and Linux nodes run as a service.** A service is
+  handed no `LANG` (launchd sets none, and neither does systemd without
+  `/etc/locale.conf`, as in most containers), so its sessions ran in the C
+  locale:
+  - `ls` printed `?` for accented file names;
+  - bash and zsh counted `ç` as two characters when editing a line;
+  - tools such as `git` and `less` escaped non-ASCII text.
+
+  When none of `LC_ALL`, `LC_CTYPE` or `LANG` is set, sessions now get
+  `LC_CTYPE` set to a UTF-8 locale the machine has (`C.UTF-8`, or
+  `en_US.UTF-8` on macOS). Messages, dates and number formats keep the C
+  defaults. A locale you chose (in the node's environment, its profile or the
+  request) always wins.
+
 ## 1.69.0
 
 ### Added
