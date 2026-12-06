@@ -2,6 +2,30 @@
 
 ### Fixed
 
+- **Accented text from and to Windows nodes.** A Windows shell over pipes
+  (PowerShell, `cmd`, and every exec session) spoke its console's OEM code
+  page (cp850 on a Portuguese system), while clients speak UTF-8. As a result:
+  - output such as `ação` showed up garbled on a macOS or Linux terminal;
+  - accented input (`cd ação`) reached the shell mangled;
+  - an accented working directory broke the prompt and TAB completion.
+
+  Now:
+  - The node (and `omnyshell local`) starts an interactive PowerShell or `cmd`
+    through `cmd /c "chcp 65001 & <shell>"`, so the shell starts on a UTF-8
+    console. Both shells pick how they decode stdin at startup, so this is
+    what fixes typed input. Killing such a session kills the whole process
+    tree, so the shell under the wrapper ends too.
+  - Exec sessions through `cmd` or PowerShell (TAB completion, `:find`,
+    `:ps`, the IDE and AI runners) run the same UTF-8 switch before the
+    command.
+  - One limit remains, and it comes from `cmd` itself: an interactive `cmd`
+    session (used only when neither bash nor PowerShell is available) now
+    prints UTF-8, but cannot read accented text typed into it.
+  - The PowerShell init line switches its output to UTF-8 too. This fixes the
+    output of a session on an older node, though not its typed input.
+  - While a Windows session is being set up, the client drops the UTF-8
+    byte-order mark Windows PowerShell may write after the switch. A BOM in
+    later output is kept.
 - **Accented text on macOS and Linux nodes run as a service.** A service is
   handed no `LANG` (launchd sets none, and neither does systemd without
   `/etc/locale.conf`, as in most containers), so its sessions ran in the C

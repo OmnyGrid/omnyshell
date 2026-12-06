@@ -185,7 +185,14 @@ class PowerShellDialect extends ShellDialect {
   // sends [sessionInitLine] instead.
   @override
   String? get initLine =>
-      r"function prompt { '' }; $ErrorActionPreference='Continue'";
+      r"function prompt { '' }; $ErrorActionPreference='Continue'; "
+      '$utf8Setup';
+
+  /// Puts the session in UTF-8 ([ShellFamily.utf8Switch]). A node from 1.70.0
+  /// starts the shell that way already. On an older one this still fixes the
+  /// session's output, though not how PowerShell decodes typed input, which it
+  /// picks at startup.
+  static final utf8Setup = ShellFamily.powershell.utf8Switch!;
 
   /// [initLine] with the prompt made [CwdMarker.promptSentinel] — written as
   /// two concatenated halves, so the echo of this very line does not contain
@@ -197,7 +204,8 @@ class PowerShellDialect extends ShellDialect {
     final mid = sentinel.length ~/ 2;
     return "function prompt { '${sentinel.substring(0, mid)}'+"
         "'${sentinel.substring(mid)}' }; "
-        r"$ErrorActionPreference='Continue'";
+        r"$ErrorActionPreference='Continue'; "
+        '$utf8Setup';
   }
 
   /// PowerShell reading a redirected stdin writes its prompt before every
@@ -356,7 +364,11 @@ class PowerShellDialect extends ShellDialect {
 class CmdShellDialect extends ShellDialect {
   const CmdShellDialect();
 
-  // Shrink the prompt that cmd prints before each piped command to a single `>`.
+  // Shrink the prompt that cmd prints before each piped command to a single
+  // `>`. No `chcp 65001` here: a node from 1.70.0 starts cmd on a UTF-8
+  // console already, and in a running cmd it would not change the output
+  // but would turn typed accented text into `�` (see
+  // [ShellFamily.utf8Switch]).
   @override
   String? get initLine => r'prompt $G';
 
