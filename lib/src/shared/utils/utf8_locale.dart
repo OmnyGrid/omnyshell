@@ -4,8 +4,9 @@ import 'dart:io';
 /// precedence: any one of them set means the session already has a locale.
 const _localeVariables = ['LC_ALL', 'LC_CTYPE', 'LANG'];
 
-/// Returns [environment] with `LC_CTYPE` set to a UTF-8 locale when nothing in
-/// it chose a locale. Elsewhere, and on Windows, returns it unchanged.
+/// Returns [environment] with `LC_CTYPE` set to [locale], a UTF-8 locale (see
+/// [utf8Locale]), when nothing in it chose a locale. Otherwise, when [locale]
+/// is `null`, or on Windows, returns it unchanged.
 ///
 /// Why: a node run as a service is handed no `LANG` (launchd sets none, and
 /// neither does systemd without `/etc/locale.conf`, as in most containers), so
@@ -15,55 +16,57 @@ const _localeVariables = ['LC_ALL', 'LC_CTYPE', 'LANG'];
 /// - bash and zsh count `ç` as two characters when editing a line;
 /// - `git` and `less` escape non-ASCII text.
 ///
-/// Only the character type is set, so messages, dates and number formats keep
-/// the C defaults, and a locale the user did choose (in the node's environment,
-/// its profile or the request) always wins.
+/// Only the character type is set, so messages, dates, sorting and number
+/// formats keep the C defaults. A locale chosen in the node's environment, its
+/// node profile or the request is kept. An rc file can still override this by
+/// setting `LC_ALL` or `LC_CTYPE`, but not with `LANG` alone, which ranks below
+/// `LC_CTYPE`.
+///
+/// Like any `LC_*` variable, it is passed on by an `ssh` run in the session
+/// whose config has `SendEnv LC_*` (macOS's default). A Mac's own Terminal
+/// does the same.
 ///
 /// [processEnvironment] is where to look for a chosen locale: by default
 /// [environment] itself. A backend whose child also inherits this process's
-/// environment passes that merged view. [locale] replaces the probe of this
-/// machine's locales ([utf8Locale]), for tests.
+/// environment passes that merged view.
 Map<String, String> withUtf8Locale(
   Map<String, String> environment, {
+  required String? locale,
   Map<String, String>? processEnvironment,
-  String? locale,
 }) {
-  if (Platform.isWindows) return environment;
+  if (Platform.isWindows || locale == null) return environment;
   final seen = processEnvironment ?? environment;
   final chosen = _localeVariables.any((name) {
     final value = seen[name];
     return value != null && value.trim().isNotEmpty;
   });
   if (chosen) return environment;
-  final utf8 = locale ?? utf8Locale();
-  if (utf8 == null) return environment;
-  return {...environment, 'LC_CTYPE': utf8};
+  return {...environment, 'LC_CTYPE': locale};
 }
 
-/// The [utf8Locale] probe result, resolved once per process: running
-/// `locale -a` for every session would cost a process start each time. It is a
-/// record, so a probe that found nothing (`null`) is cached too.
-(String?,)? _utf8LocaleResolved;
+/// The [utf8Locale] probe, resolved once per process: running `locale -a` for
+/// every session would cost a process start each time.
+Future<String?>? _utf8LocaleResolved;
 
-/// A UTF-8 locale this machine has, or `null` if it has none. Probed once
-/// with `locale -a` ([pickUtf8Locale]).
+/// A UTF-8 locale this machine has, or `null` if it has none (and on
+/// Windows). Probed once with `locale -a` ([pickUtf8Locale]), asynchronously,
+/// so a session start does not block the node's other sessions.
 ///
 /// A locale that is not installed must never be named, because a shell started
 /// with one warns (`setlocale: LC_CTYPE: cannot change locale`) at every start.
-/// When `locale` cannot be run (musl, as on Alpine, has no `locale -a` and
-/// accepts any name), `C.UTF-8` is used on Linux and nothing elsewhere.
-String? utf8Locale() => (_utf8LocaleResolved ??= (_probeUtf8Locale(),)).$1;
+/// The one exception: when there is no `locale` command at all, as with musl on
+/// Alpine, which accepts any name, `C.UTF-8` is used on Linux.
+Future<String?> utf8Locale() => _utf8LocaleResolved ??= _probeUtf8Locale();
 
-String? _probeUtf8Locale() {
+Future<String?> _probeUtf8Locale() async {
+  if (Platform.isWindows) return null;
   try {
-    final result = Process.runSync('locale', ['-a']);
-    if (result.exitCode == 0) {
-      return pickUtf8Locale('${result.stdout}'.split('\n'));
-    }
+    final result = await Process.run('locale', ['-a']);
+    if (result.exitCode != 0) return null;
+    return pickUtf8Locale('${result.stdout}'.split('\n'));
   } on ProcessException {
-    // No `locale` command: handled below.
+    return Platform.isLinux ? 'C.UTF-8' : null;
   }
-  return Platform.isLinux ? 'C.UTF-8' : null;
 }
 
 /// The best UTF-8 locale in [available] (`locale -a` lines), or `null` if there

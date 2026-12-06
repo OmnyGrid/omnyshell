@@ -36,6 +36,11 @@ void main() {
         same(env),
       );
     });
+
+    test('no UTF-8 locale on the machine: unchanged', () {
+      final env = {'PATH': '/bin'};
+      expect(withUtf8Locale(env, locale: null), same(env));
+    });
   });
 
   group('pickUtf8Locale', () {
@@ -56,12 +61,15 @@ void main() {
   test('the locale probed on this machine is installed and UTF-8', () async {
     // A session in an empty environment, as a service gets: the locale chosen
     // for it must take, with no `setlocale` warning.
-    final locale = utf8Locale();
-    expect(locale, isNotNull);
+    final locale = await utf8Locale();
+    if (locale == null) {
+      markTestSkipped('this machine has no UTF-8 locale installed');
+      return;
+    }
     final r = await Process.run(
       '/bin/sh',
       ['-c', r'printf "%s" "ação" | wc -m; locale charmap'],
-      environment: withUtf8Locale({'PATH': '/usr/bin:/bin'}),
+      environment: withUtf8Locale({'PATH': '/usr/bin:/bin'}, locale: locale),
       includeParentEnvironment: false,
     );
     expect('${r.stderr}', isEmpty);

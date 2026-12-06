@@ -109,6 +109,7 @@ class ProcessShellBackend implements ShellBackend {
       _ptyEnv(request),
       request.env,
     ]);
+    final locale = await utf8Locale();
     final process = await Process.start(
       executable,
       args,
@@ -128,6 +129,7 @@ class ProcessShellBackend implements ShellBackend {
             withUserHome(env, processEnvironment: env),
             processEnvironment: env,
           ),
+          locale: locale,
         ),
       ]),
       includeParentEnvironment: false,

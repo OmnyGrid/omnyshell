@@ -100,6 +100,7 @@ class ScriptPtyShellBackend implements ShellBackend {
       final (executable, args) = _scriptInvocation(request, spec, ttyFile);
       final base =
           baseEnvironmentFor?.call(Platform.environment) ?? baseEnvironment;
+      final locale = await utf8Locale();
       final process = await Process.start(
         script,
         args,
@@ -117,6 +118,7 @@ class ScriptPtyShellBackend implements ShellBackend {
           withPubCacheBin(
             withUserHome({...base, ..._environment(spec), ...request.env}),
           ),
+          locale: locale,
           processEnvironment: {
             ...Platform.environment,
             ...base,
