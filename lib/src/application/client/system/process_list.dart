@@ -59,6 +59,9 @@ class ProcessListing {
 /// The marker opening each section of a listing script's output.
 const _section = '@@';
 
+/// The length Linux truncates a process's `comm` to (TASK_COMM_LEN - 1).
+const _linuxCommMax = 15;
+
 /// The POSIX listing script for [os].
 ///
 /// It prints a header (`@@`, the user, the script's own PID), then `pid comm`
@@ -132,7 +135,14 @@ ProcessListing parsePosixPs(String stdout) {
       final ppid = int.parse(m.group(2)!);
       if (pid == self || ppid == self) continue;
       final args = m.group(7)!;
-      final comm = names[pid] ?? (args.isEmpty ? '?' : args.split(' ').first);
+      var comm = names[pid] ?? (args.isEmpty ? '?' : args.split(' ').first);
+      // Linux cuts `comm` to 15 characters (TASK_COMM_LEN), so a long
+      // executable name could never match `:kill <name>`: take the full one
+      // from the command line when it extends the cut name.
+      if (comm.length == _linuxCommMax && args.isNotEmpty) {
+        final full = _basename(args.split(' ').first);
+        if (full.length > comm.length && full.startsWith(comm)) comm = full;
+      }
       out.add(
         ProcessEntry(
           pid: pid,

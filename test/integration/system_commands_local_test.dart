@@ -11,6 +11,9 @@ import 'package:test/test.dart';
 /// `omnyshell local` does (`nodeExec` = [localExec]), with `HOME` and
 /// `OMNYSHELL_HOME` pointed at a temp directory so profile and rc-file writes
 /// stay inside it.
+/// Numbers the `sleep` copies the `:ps`/`:kill` tests start (see setUp).
+var _sleeperCount = 0;
+
 void main() {
   late Directory home;
   late ProcessShellBackend backend;
@@ -139,10 +142,17 @@ void main() {
     setUp(() async {
       // A uniquely named copy of `sleep`, so killing by name cannot touch any
       // other process on the machine.
-      name = 'omnysleep${pid}x';
+      // Fresh per test too: overwriting a binary another (dying) process
+      // still runs makes macOS kill the new one for an invalid signature.
+      name = 'omnysleep${pid}x${_sleeperCount++}';
       final exe = File('${home.path}/$name');
       File('/bin/sleep').copySync(exe.path);
       await Process.run('chmod', ['+x', exe.path]);
+      if (Platform.isMacOS) {
+        // macOS kills a copied platform binary (SIGKILL on launch) unless it
+        // is re-signed ad hoc.
+        await Process.run('codesign', ['-f', '-s', '-', exe.path]);
+      }
       sleeper = await Process.start(exe.path, ['300']);
     });
 

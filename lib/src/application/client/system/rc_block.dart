@@ -58,6 +58,10 @@ String rcRemovePath(String text, String dir) =>
 bool rcHasPath(String text, String dir) =>
     _block(text).lines.any((l) => _isPathLineFor(l, dir));
 
+/// Whether [line] is the managed `PATH` line for [dir], in either of the two
+/// forms [rcPathLine] writes (prepended or appended). Used by [rcAddPath] to
+/// replace an earlier line for the same directory (so switching `--append`
+/// moves it rather than duplicating it), and by [rcRemovePath]/[rcHasPath].
 bool _isPathLineFor(String line, String dir) =>
     line == rcPathLine(dir, front: true) ||
     line == rcPathLine(dir, front: false);
@@ -107,6 +111,9 @@ String _edit(String text, void Function(List<String> lines) change) {
   return '$base$gap${block.join('\n')}\n';
 }
 
+/// Whether [a] and [b] hold the same lines in order. [_edit] uses it to tell
+/// a no-op edit, so it can return the text untouched (and callers skip the
+/// write-back).
 bool _sameLines(List<String> a, List<String> b) {
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {

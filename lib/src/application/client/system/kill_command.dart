@@ -93,6 +93,12 @@ class KillCommand extends SystemCommand {
     for (final a in o.positionals) {
       final n = int.tryParse(a);
       if (n != null) {
+        // `kill` takes 0 and negative numbers as process *groups* (`-1`:
+        // every process the user may signal — the node included), never a
+        // single process: refuse them outright.
+        if (n <= 0) {
+          throw CommandUsageException('not a process ID: $a');
+        }
         pids.add(n);
       } else {
         names.add(a);

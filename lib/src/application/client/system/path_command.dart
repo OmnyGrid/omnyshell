@@ -2,6 +2,7 @@
 /// session or permanently.
 library;
 
+import '../../../domain/backend/shell_family.dart';
 import '../../../shared/profile_env_edit.dart';
 import '../local_command.dart';
 import '../remote_path.dart';
@@ -21,9 +22,9 @@ String normalizePathEntry(String dir, NodeOs os) {
   return os.isWindows ? d.toLowerCase() : d;
 }
 
-/// [value] split into `PATH` entries on [os]'s separator.
-List<String> splitPathValue(String value, NodeOs os) =>
-    value.isEmpty ? <String>[] : value.split(os.pathSeparator);
+/// [value] split into `PATH` entries on [separator], by default [os]'s.
+List<String> splitPathValue(String value, NodeOs os, {String? separator}) =>
+    value.isEmpty ? <String>[] : value.split(separator ?? os.pathSeparator);
 
 /// [entries] with [dir] added — first when [front], else last — and any
 /// earlier copy of it removed.
@@ -94,8 +95,8 @@ class PathCommand extends SystemCommand {
           store,
           scope,
           describe: 'Added $dir to PATH',
-          edit: (entries) =>
-              addPathEntry(entries, dir, store.os, front: !o.flag('append')),
+          edit: (entries, d) =>
+              addPathEntry(entries, d, store.os, front: !o.flag('append')),
           dir: dir,
           adding: true,
           front: !o.flag('append'),
@@ -108,7 +109,7 @@ class PathCommand extends SystemCommand {
           store,
           scope,
           describe: 'Removed $dir from PATH',
-          edit: (entries) => removePathEntry(entries, dir, store.os),
+          edit: (entries, d) => removePathEntry(entries, d, store.os),
           dir: dir,
           adding: false,
           front: false,
@@ -124,8 +125,21 @@ class PathCommand extends SystemCommand {
   }
 
   /// [dir] made absolute: relative to the remote cwd, and `~` expanded to the
-  /// node user's home (PATH lookups do not expand `~` in every shell).
+  /// node user's home (PATH lookups do not expand `~` in every shell). On a
+  /// Windows node the result is a drive path (`C:\…`), even when typed (or
+  /// the home read) in Git Bash's `/c/…` form: the profile and registry need
+  /// that form, and [_change] converts back for a Git Bash session.
   Future<String> _resolveDir(
+    LocalCommandContext c,
+    EnvStore store,
+    String dir,
+  ) async {
+    final resolved = await _resolveDirAsTyped(c, store, dir);
+    return store.os.isWindows ? fromMsysPath(resolved) : resolved;
+  }
+
+  /// [_resolveDir] before the Windows drive-path normalization.
+  Future<String> _resolveDirAsTyped(
     LocalCommandContext c,
     EnvStore store,
     String dir,
@@ -155,6 +169,7 @@ class PathCommand extends SystemCommand {
     final os = store.os;
     String value;
     String source;
+    String? separator; // the node OS's unless read from the live session
     if (scope.profile) {
       final entries = await store.readProfileEntries();
       final v = envLookup(entries, 'PATH', os);
@@ -171,15 +186,17 @@ class PathCommand extends SystemCommand {
       final read = await store.readEnv();
       value = envLookup(read.env, 'PATH', os) ?? '';
       source = read.fromSession ? 'this session' : 'new sessions';
+      if (read.fromSession) separator = store.sessionPathSeparator;
     }
-    final entries = splitPathValue(value, os);
+    final entries = splitPathValue(value, os, separator: separator);
     if (entries.isEmpty) {
       c.writeLine('PATH is empty ($source).');
       return;
     }
-    // One exec tests every entry for existence (session-independent).
+    // One exec tests every entry for existence (session-independent). A Git
+    // Bash session's `/c/…` entries are tested as the `C:\…` they stand for.
     final probe = os.isWindows
-        ? 'foreach(\$d in @(${entries.map(psQuote).join(',')})){'
+        ? 'foreach(\$d in @(${entries.map(fromMsysPath).map(psQuote).join(',')})){'
               r"if($d -and (Test-Path -LiteralPath $d -PathType Container))"
               r"{'1'}else{'0'}}"
         : 'for d in ${entries.map(shQuote).join(' ')}; do '
@@ -217,7 +234,7 @@ class PathCommand extends SystemCommand {
     EnvStore store,
     EnvScope scope, {
     required String describe,
-    required List<String> Function(List<String> entries) edit,
+    required List<String> Function(List<String> entries, String dir) edit,
     required String dir,
     required bool adding,
     required bool front,
@@ -226,15 +243,25 @@ class PathCommand extends SystemCommand {
     final sep = os.pathSeparator;
 
     // The session: always changed when there is one (it is the default
-    // scope); without one, only a permanent change is possible.
+    // scope); without one, only a permanent change is possible. A POSIX
+    // session on a Windows node (Git Bash) keeps a `:`-separated PATH of
+    // `/c/…` entries, so the directory is put in that form there.
     if (store.hasSession) {
       final read = await store.readEnv();
-      final before = splitPathValue(envLookup(read.env, 'PATH', os) ?? '', os);
-      final after = edit(before);
+      final sessionSep = store.sessionPathSeparator;
+      final sessionDir = os.isWindows && store.family == ShellFamily.posix
+          ? toMsysPath(dir)
+          : dir;
+      final before = splitPathValue(
+        envLookup(read.env, 'PATH', os) ?? '',
+        os,
+        separator: sessionSep,
+      );
+      final after = edit(before, sessionDir);
       if (!adding && after.length == before.length) {
         c.writeLine('$dir is not in this session\'s PATH');
       } else {
-        await store.applyToSession('PATH', after.join(sep));
+        await store.applyToSession('PATH', after.join(sessionSep));
         c.writeLine('$describe for this session.');
       }
     } else if (!scope.profile) {
@@ -251,7 +278,7 @@ class PathCommand extends SystemCommand {
       final List<String> base = current == null
           ? [r'${PATH}']
           : splitPathValue(current, os);
-      final next = edit(base);
+      final next = edit(base, dir);
       if (!adding &&
           next.length == base.length &&
           base.any(_inheritedPathRef.hasMatch)) {
@@ -275,9 +302,11 @@ class PathCommand extends SystemCommand {
 
     if (!scope.os) return;
     if (os.isWindows) {
-      final user = await store.readWindowsUserEnv('Path') ?? '';
+      // Raw (`%VAR%` unexpanded) and written back expandable, as Windows
+      // keeps the user Path.
+      final user = await store.readWindowsUserEnv('Path', raw: true) ?? '';
       final entries = splitPathValue(user, os);
-      final next = edit(entries);
+      final next = edit(entries, dir);
       if (!adding && next.length == entries.length) {
         c.writeLine(
           '$dir is not in the Windows user Path (a machine-wide entry needs '
@@ -285,7 +314,7 @@ class PathCommand extends SystemCommand {
         );
         return;
       }
-      await store.writeWindowsUserEnv('Path', next.join(sep));
+      await store.writeWindowsUserEnv('Path', next.join(sep), expandable: true);
       c.writeLine('$describe in the Windows user Path');
     } else {
       final rc = await store.editRcFile(

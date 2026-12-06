@@ -10,6 +10,8 @@
 ///   The rc text itself is edited with `rc_block.dart`.
 library;
 
+import 'dart:convert';
+
 import '../../../domain/backend/shell_family.dart';
 import '../../../shared/profile_env_edit.dart';
 import '../local_command.dart';
@@ -67,8 +69,9 @@ String sessionSetScript(ShellFamily family, String name, String value) =>
 
 /// The command, in [family]'s syntax, removing [name] from the current shell.
 String sessionUnsetScript(ShellFamily family, String name) => switch (family) {
-  ShellFamily.powershell =>
-    'Remove-Item Env:$name -ErrorAction SilentlyContinue',
+  // Guarded: removing a missing item fails `$?` even when silenced, which
+  // the marker would report as a rejected change.
+  ShellFamily.powershell => 'if(Test-Path Env:$name){Remove-Item Env:$name}',
   ShellFamily.cmd => 'set "$name="',
   ShellFamily.posix => 'unset $name',
 };
@@ -122,12 +125,26 @@ String _rcLocator(NodeOs os) {
       '*) f="\$HOME/.profile";; esac; ';
 }
 
+/// PowerShell: [expr] (a string) printed as the base64 of its UTF-8 bytes.
+///
+/// A PowerShell exec writes stdout in the console's OEM code page, which
+/// turns any non-ASCII character (a `é` in a value, the `—` in the profile
+/// template's header) into `?` — and a read-edit-write would then save that
+/// damage. Base64 is ASCII, so the text arrives intact whatever the code page.
+String _psBase64(String expr) =>
+    '[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]($expr)))';
+
+/// Decodes one [_psBase64] line (empty for an empty line).
+String _fromBase64(String line) =>
+    line.trim().isEmpty ? '' : utf8.decode(base64.decode(line.trim()));
+
 /// The script printing the located file's path on the first line and its
-/// content (if it exists) after it.
+/// content (if it exists) after it. On Windows both are base64 lines (see
+/// [_psBase64]); [EnvStore._read] decodes them.
 String _readFileScript(NodeOs os, String locator) => os.isWindows
-    ? '$locator[Console]::Out.WriteLine(\$f);'
-          r'if(Test-Path -LiteralPath $f){[Console]::Out.Write('
-          r'[IO.File]::ReadAllText($f))}'
+    ? '$locator[Console]::Out.WriteLine(${_psBase64(r'$f')});'
+          r'if(Test-Path -LiteralPath $f){[Console]::Out.WriteLine('
+          '${_psBase64(r'[IO.File]::ReadAllText($f)')})}'
     : "$locator printf '%s\\n' \"\$f\"; [ ! -f \"\$f\" ] || cat \"\$f\"";
 
 /// The script replacing the located file with [text] in one step: written
@@ -177,6 +194,12 @@ class EnvStore {
   /// Whether session-scoped changes are possible: the host can run commands
   /// quietly in the live shell.
   bool get hasSession => c.captureInSession != null;
+
+  /// The `PATH` separator of the live session: `:` in any POSIX shell — Git
+  /// Bash on a Windows node included — else the node OS's. The profile, the
+  /// registry and exec sessions use [NodeOs.pathSeparator].
+  String get sessionPathSeparator =>
+      family == ShellFamily.posix ? ':' : os.pathSeparator;
 
   /// The environment of the live session when there is one, else of a fresh
   /// exec session (what new sessions get); [fromSession] says which.
@@ -250,34 +273,73 @@ class EnvStore {
   ) => _edit(_rcLocator(os), edit);
 
   /// The Windows user-scope value of [name] (registry), or `null` when unset.
-  Future<String?> readWindowsUserEnv(String name) async {
+  ///
+  /// With [raw], `%VAR%` references come back unexpanded — what a
+  /// read-modify-write of `Path` (a `REG_EXPAND_SZ`) must start from, or it
+  /// would save every reference frozen to today's value.
+  Future<String?> readWindowsUserEnv(String name, {bool raw = false}) async {
+    final get = raw
+        ? r"$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment');"
+              '\$v=if(\$k){\$k.GetValue(${psQuote(name)},\$null,'
+              "'DoNotExpandEnvironmentNames')};"
+        : '\$v=[Environment]::GetEnvironmentVariable(${psQuote(name)},'
+              "'User');";
     final r = await command.runScriptChecked(
       c,
-      '\$v=[Environment]::GetEnvironmentVariable(${psQuote(name)},\'User\');'
-      r"if($null -ne $v){[Console]::Out.Write('='+$v)}",
+      '${get}if(\$null -ne \$v){\'=\'+${_psBase64(r'$v')}}',
     );
-    final out = r.stdout;
-    return out.startsWith('=') ? out.substring(1).trimRight() : null;
+    final out = r.stdout.trim();
+    return out.startsWith('=') ? _fromBase64(out.substring(1)) : null;
   }
 
   /// Sets (or, with `null`, removes) [name] in the Windows user environment.
   /// New omnyshell sessions see it at once: the node rebuilds each session's
   /// environment from the registry.
-  Future<void> writeWindowsUserEnv(String name, String? value) =>
-      command.runScriptChecked(
-        c,
-        '[Environment]::SetEnvironmentVariable(${psQuote(name)},'
-        '${value == null ? r'$null' : psQuote(value)},\'User\')',
-      );
+  ///
+  /// With [expandable], the value is stored as `REG_EXPAND_SZ` so its `%VAR%`
+  /// references keep expanding (as Windows stores the user `Path`);
+  /// `SetEnvironmentVariable` would store a plain `REG_SZ`. Clearing a
+  /// throwaway variable afterwards makes Windows broadcast the settings
+  /// change, as `SetEnvironmentVariable` itself does, so newly started
+  /// programs pick it up.
+  Future<void> writeWindowsUserEnv(
+    String name,
+    String? value, {
+    bool expandable = false,
+  }) => command.runScriptChecked(
+    c,
+    expandable && value != null
+        ? r"$k=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment');"
+              '\$k.SetValue(${psQuote(name)},${psQuote(value)},'
+              r'[Microsoft.Win32.RegistryValueKind]::ExpandString);$k.Close();'
+              r"[Environment]::SetEnvironmentVariable('OMNYSHELL_BROADCAST',"
+              r"$null,'User')"
+        : '[Environment]::SetEnvironmentVariable(${psQuote(name)},'
+              '${value == null ? r'$null' : psQuote(value)},\'User\')',
+  );
 
+  /// Reads the file [locator] finds (see [_readFileScript]): its path, and its
+  /// text or `''` when it does not exist. Used by [readProfile] and [_edit].
   Future<RemoteFile> _read(String locator) async {
     final r = await command.runScriptChecked(c, _readFileScript(os, locator));
     final out = r.stdout.replaceAll('\r\n', '\n');
+    if (os.isWindows) {
+      final lines = out.split('\n');
+      return (
+        path: _fromBase64(lines.first),
+        text: lines.length > 1 ? _fromBase64(lines[1]) : '',
+      );
+    }
     final nl = out.indexOf('\n');
     if (nl < 0) return (path: out.trim(), text: '');
     return (path: out.substring(0, nl).trim(), text: out.substring(nl + 1));
   }
 
+  /// Read-modify-write of the file [locator] finds: applies [edit] to its text
+  /// and writes the result back atomically ([_writeFileScript]) only when it
+  /// changed, so a no-op command leaves the file (and its mtime) untouched.
+  /// Backs [editProfile] and [editRcFile]; an edit that cannot parse the text
+  /// (`FormatException`) is reported with the file's path.
   Future<({String path, bool changed})> _edit(
     String locator,
     String Function(String text) edit,

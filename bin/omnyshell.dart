@@ -2693,6 +2693,18 @@ List<String> _profileArgs(ArgResults args, int count, String what) {
   return rest;
 }
 
+/// Runs a profile read or edit [op], turning the `FormatException` a malformed
+/// profile raises into a [_CliError] (`error: "env" in … must be a mapping`)
+/// instead of an uncaught stack trace. Used by every `node profile env|path`
+/// subcommand.
+T _profileOp<T>(T Function() op) {
+  try {
+    return op();
+  } on FormatException catch (e) {
+    throw _CliError(e.message);
+  }
+}
+
 /// Note printed after a profile edit: who sees it and when.
 const _profileAppliesNote =
     'A running node applies it to new sessions; open sessions keep theirs.';
@@ -2727,7 +2739,7 @@ class _NodeProfileEnvListCommand extends Command<void> {
   @override
   Future<void> run() async {
     final path = _profilePathArg(argResults!);
-    final env = NodeProfile.readRaw(path);
+    final env = _profileOp(() => NodeProfile.readRaw(path));
     if (env.isEmpty) {
       stdout.writeln('No variables in $path');
       return;
@@ -2760,7 +2772,7 @@ class _NodeProfileEnvSetCommand extends Command<void> {
       throw _CliError('not a variable name: $name');
     }
     final path = _profilePathArg(argResults!);
-    NodeProfile.writeEnv(path, name, value);
+    _profileOp(() => NodeProfile.writeEnv(path, name, value));
     stdout.writeln('Set $name in $path');
     stdout.writeln(_profileAppliesNote);
   }
@@ -2787,7 +2799,7 @@ class _NodeProfileEnvRemoveCommand extends Command<void> {
   Future<void> run() async {
     final [name] = _profileArgs(argResults!, 1, 'NAME');
     final path = _profilePathArg(argResults!);
-    if (!NodeProfile.removeEnv(path, name)) {
+    if (!_profileOp(() => NodeProfile.removeEnv(path, name))) {
       stdout.writeln('$name is not in $path');
       return;
     }
@@ -2825,7 +2837,7 @@ class _NodeProfilePathListCommand extends Command<void> {
   @override
   Future<void> run() async {
     final path = _profilePathArg(argResults!);
-    final value = NodeProfile.readRaw(path)['PATH'];
+    final value = _profileOp(() => NodeProfile.readRaw(path))['PATH'];
     if (value == null) {
       stdout.writeln("$path sets no PATH (sessions inherit the node's own).");
       return;
@@ -2875,7 +2887,7 @@ class _NodeProfilePathEditCommand extends Command<void> {
     final [dir] = _profileArgs(args, 1, 'DIR');
     final path = _profilePathArg(args);
     final os = NodeOs.of(Platform.operatingSystem);
-    final current = NodeProfile.readRaw(path)['PATH'];
+    final current = _profileOp(() => NodeProfile.readRaw(path))['PATH'];
     if (current == null && !add) {
       stdout.writeln("$path sets no PATH; $dir comes from the node's own.");
       return;
@@ -2889,7 +2901,7 @@ class _NodeProfilePathEditCommand extends Command<void> {
       stdout.writeln('$dir is not in the PATH of $path');
       return;
     }
-    NodeProfile.writePath(path, next.join(os.pathSeparator));
+    _profileOp(() => NodeProfile.writePath(path, next.join(os.pathSeparator)));
     stdout.writeln('${add ? 'Added' : 'Removed'} $dir in $path');
     stdout.writeln(_profileAppliesNote);
   }
@@ -4851,7 +4863,10 @@ Future<int> _runLocalInteractiveSession({
           }
         : null,
     // `:env`/`:path` read and change the live shell's environment quietly.
-    captureInSession: interactive
+    // Not in cmd, as in connect mode: its marker reports no exit code (a
+    // rejected change would go unnoticed) and `set "…"` expands `%VAR%` in
+    // the value.
+    captureInSession: interactive && session.shellFamily != ShellFamily.cmd
         ? (command) async {
             final r = await controller.runAgentCommand(command, quiet: true);
             return SessionCommandResult(

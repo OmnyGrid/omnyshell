@@ -421,6 +421,10 @@ class PkgCommand extends SystemCommand {
     _ => throw CommandUsageException('unknown operation $s'),
   };
 
+  /// Runs a read-only operation's command [line] (search, list, info) as a
+  /// one-off exec and prints its output — no confirmation and no `sudo`,
+  /// since nothing changes. On a non-zero exit its stderr (or the code) is
+  /// shown too, as several managers exit non-zero for "nothing found".
   Future<void> _runReadOnly(LocalCommandContext c, String line) async {
     final r = await runScript(c, line);
     r.lines.forEach(c.writeLine);

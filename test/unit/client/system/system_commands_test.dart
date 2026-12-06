@@ -556,6 +556,144 @@ void main() {
     });
   });
 
+  group('review regressions', () {
+    test(':kill refuses 0 and negative PIDs (process groups)', () async {
+      final node = _Node();
+      for (final line in [':kill -y -- -1', ':kill -- -123', ':kill 0']) {
+        final out = await _run(line, node);
+        expect(
+          out.first,
+          anyOf(contains('not a process ID'), contains('refusing')),
+        );
+      }
+      expect(node.scripts, isEmpty);
+    });
+
+    test('a Linux comm cut at 15 chars takes the full name from args', () {
+      final l = parsePosixPs(
+        '@@\tme\t1\n'
+        '  50 chrome_crashpad\n'
+        '@@\n'
+        '  50     2 me 0.0 0.0 100 /opt/chrome_crashpad_handler --x\n',
+      );
+      expect(l.processes.single.name, 'chrome_crashpad_handler');
+      expect(processNamed(l.processes.single, 'chrome_crashpad_handler'), true);
+    });
+
+    test('MSYS paths convert both ways', () {
+      expect(toMsysPath(r'C:\tools\bin'), '/c/tools/bin');
+      expect(toMsysPath('D:'), '/d');
+      expect(fromMsysPath('/c/Users/me'), r'C:\Users\me');
+      expect(fromMsysPath('/c'), r'C:\');
+      expect(fromMsysPath('/usr/bin'), '/usr/bin');
+    });
+
+    test(
+      'Git Bash on a Windows node: session PATH uses `:` and /c/ form',
+      () async {
+        final sent = <String>[];
+        final out = <String>[];
+        final context = LocalCommandContext(
+          node: NodeDescriptor(
+            id: NodeId('w'),
+            displayName: 'w',
+            platform: PlatformInfo(
+              os: 'windows',
+              arch: 'x64',
+              agentVersion: '1',
+              hostname: 'h',
+            ),
+            online: true,
+          ),
+          startedAt: DateTime.now(),
+          writeLine: out.add,
+          shellFamily: ShellFamily.posix,
+          nodeExec: _Node(os: 'windows').exec,
+          captureInSession: (command) async {
+            sent.add(command);
+            return SessionCommandResult(
+              exitCode: 0,
+              output: command == 'env' ? 'PATH=/usr/bin:/c/Windows\n' : '',
+            );
+          },
+        );
+        await LocalCommandRegistry.withDefaults().handle(
+          r':path add C:\tools',
+          context,
+        );
+        expect(sent.last, "export PATH='/c/tools:/usr/bin:/c/Windows'");
+      },
+    );
+
+    test('a Git Bash cwd reaches PowerShell as a drive path', () async {
+      final node = _Node(os: 'windows');
+      final out = <String>[];
+      await LocalCommandRegistry.withDefaults().handle(
+        ':find x',
+        LocalCommandContext(
+          node: NodeDescriptor(
+            id: NodeId('w'),
+            displayName: 'w',
+            platform: PlatformInfo(
+              os: 'windows',
+              arch: 'x64',
+              agentVersion: '1',
+              hostname: 'h',
+            ),
+            online: true,
+          ),
+          startedAt: DateTime.now(),
+          writeLine: out.add,
+          currentRemoteCwd: () => '/c/Users/me',
+          nodeExec: node.exec,
+        ),
+      );
+      expect(node.scripts.single, contains(r"-LiteralPath 'C:\Users\me/.'"));
+    });
+
+    test(
+      'Windows profile reads come back as base64 (code-page safe)',
+      () async {
+        String b64(String s) => base64.encode(utf8.encode(s));
+        final node = _Node(
+          os: 'windows',
+          replies: {
+            'ReadAllText': _ok(
+              '${b64(r'C:\h\.omnyshell\profile.yaml')}\r\n'
+              '${b64('# — José\nenv:\n  A: "é"\n')}\r\n',
+            ),
+          },
+        );
+        expect(await _run(':env get A --permanent', node), ['é']);
+        expect(node.scripts.single, contains('ToBase64String'));
+      },
+    );
+
+    test('--os on Windows keeps the user Path expandable', () async {
+      String b64(String s) => base64.encode(utf8.encode(s));
+      final node = _Node(
+        os: 'windows',
+        replies: {
+          'DoNotExpandEnvironmentNames': _ok(
+            '=${b64(r'%USERPROFILE%\bin')}\r\n',
+          ),
+          'ReadAllText': _ok('${b64(r'C:\p.yaml')}\r\n'),
+        },
+      );
+      await _run(r':path add C:\tools --os', node);
+      final write = node.scripts.last;
+      expect(write, contains(r"'C:\tools;%USERPROFILE%\bin'"));
+      expect(write, contains('ExpandString'));
+    });
+
+    test('PowerShell unset is guarded (no failure when unset)', () {
+      expect(
+        sessionUnsetScript(ShellFamily.powershell, 'A'),
+        r'if(Test-Path Env:A){Remove-Item Env:A}',
+      );
+    });
+  });
+
   group('rc block', () {
     test('adds, updates and removes lines idempotently', () {
       var t = '# mine\n';

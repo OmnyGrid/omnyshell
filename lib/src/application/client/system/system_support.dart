@@ -108,9 +108,33 @@ class ScriptResult {
 
 /// The live remote working directory when known (the prompt marker's last
 /// report), else `null` — `?` is the prompt's placeholder for "unknown".
+///
+/// On a Windows node a Git Bash session reports its cwd as `/c/Users/me`;
+/// the system commands' scripts (PowerShell) and the exec `cwd` need the
+/// drive form, so it is converted ([fromMsysPath]).
 String? knownRemoteCwd(LocalCommandContext c) {
   final cwd = c.currentRemoteCwd?.call();
-  return cwd == null || cwd.isEmpty || cwd == '?' ? null : cwd;
+  if (cwd == null || cwd.isEmpty || cwd == '?') return null;
+  return NodeOs.of(c.node.platform.os).isWindows ? fromMsysPath(cwd) : cwd;
+}
+
+/// A Windows drive path (`C:\tools`, `C:/tools`) in the MSYS form a POSIX
+/// shell on Windows (Git Bash) uses in its `PATH` (`/c/tools`); any other
+/// path unchanged. A drive path's `:` would otherwise split the entry in two.
+String toMsysPath(String path) {
+  final m = RegExp(r'^([A-Za-z]):[\\/]?(.*)$').firstMatch(path);
+  if (m == null) return path;
+  final rest = m.group(2)!.replaceAll(r'\', '/');
+  return '/${m.group(1)!.toLowerCase()}${rest.isEmpty ? '' : '/$rest'}';
+}
+
+/// The inverse of [toMsysPath]: `/c/tools` → `C:\tools`; any other path
+/// unchanged. Lets PowerShell scripts use a Git Bash path or `PATH` entry.
+String fromMsysPath(String path) {
+  final m = RegExp(r'^/([A-Za-z])(/.*)?$').firstMatch(path);
+  if (m == null) return path;
+  final rest = (m.group(2) ?? '/').replaceAll('/', r'\');
+  return '${m.group(1)!.toUpperCase()}:$rest';
 }
 
 /// Base class of the system commands: quote-aware arguments, uniform error

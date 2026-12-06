@@ -236,7 +236,11 @@ class FindCommand extends SystemCommand {
     ];
     final cwd = knownRemoteCwd(c);
     final query = FindQuery(
-      dir: resolveRemotePath(dir, cwd: cwd),
+      // A Git Bash-style `/c/…` directory means `C:\…` to PowerShell.
+      dir: resolveRemotePath(
+        nodeOs(c).isWindows ? fromMsysPath(dir) : dir,
+        cwd: cwd,
+      ),
       name: name,
       extensions: extensions,
       pathContains: o.value('path'),
