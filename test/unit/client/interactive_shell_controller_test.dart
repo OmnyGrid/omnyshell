@@ -239,6 +239,35 @@ void main() {
     },
   );
 
+  test('a quiet runAgentCommand captures output without showing it', () async {
+    final c = build();
+    port.emitStdout(utf8.encode(markerLine('/home/alice')));
+    await pump();
+    output.clear();
+
+    final future = c.runAgentCommand('env', quiet: true);
+    port.emitStderr(utf8.encode('warn\n'));
+    port.emitStdout(
+      utf8.encode('SECRET=1\n${agentMarkerLine('/home/alice', 0)}'),
+    );
+    final result = await future;
+
+    final captured = utf8.decode(result.output, allowMalformed: true);
+    expect(captured, contains('SECRET=1'));
+    expect(captured, contains('warn'));
+    expect(
+      utf8.decode(output, allowMalformed: true),
+      isNot(contains('SECRET')),
+    );
+    expect(utf8.decode(output, allowMalformed: true), isNot(contains('warn')));
+
+    // The next (non-quiet) run is shown again.
+    final next = c.runAgentCommand('whoami');
+    port.emitStdout(utf8.encode('alice\n${agentMarkerLine('/home/alice', 0)}'));
+    await next;
+    expect(utf8.decode(output, allowMalformed: true), contains('alice'));
+  });
+
   test('runAgentCommand captures stderr and a non-zero exit code', () async {
     final c = build();
     port.emitStdout(utf8.encode(markerLine('/home/alice')));

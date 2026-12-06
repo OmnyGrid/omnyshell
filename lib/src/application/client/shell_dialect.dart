@@ -1,5 +1,6 @@
 import '../../domain/backend/shell_family.dart';
 import 'cwd_marker.dart';
+import 'remote_path.dart';
 
 /// Generates the shell-specific text the interactive `connect`/`resume` loop
 /// sends to a remote shell: a one-time init line, the per-command wrapper, and
@@ -310,7 +311,7 @@ class PowerShellDialect extends ShellDialect {
 
   @override
   String completionCommand(String word, {required bool isCommand}) {
-    final w = _psSingleQuote(word);
+    final w = psQuote(word);
     final treatAsPath = !isCommand || word.contains('/') || word.contains(r'\');
     // `$w` holds the typed word. Split off any directory prefix on the last
     // separator (`/` or `\`) so each candidate keeps the prefix the user typed;
@@ -346,9 +347,6 @@ class PowerShellDialect extends ShellDialect {
     return 'Get-ChildItem -Force$target | $table';
   }
 }
-
-/// Quotes [s] as a single-quoted PowerShell literal (embedded `'` doubled).
-String _psSingleQuote(String s) => "'${s.replaceAll("'", "''")}'";
 
 /// Windows `cmd.exe` — the degraded last resort. `cmd /Q` disables command echo;
 /// [initLine] shrinks the prompt to `>`. The marker reports only the working

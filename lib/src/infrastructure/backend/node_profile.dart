@@ -1,8 +1,6 @@
 import 'dart:io';
 
-import 'package:yaml/yaml.dart';
-import 'package:yaml_edit/yaml_edit.dart';
-
+import '../../shared/profile_env_edit.dart';
 import '../../shared/utils/omnyshell_home.dart';
 
 /// A node's environment profile, persisted at `~/.omnyshell/profile.yaml` and
@@ -55,29 +53,16 @@ class NodeProfile {
 
   /// The unexpanded `env` entries of a profile's [text] ([path] names it in
   /// errors). Throws [FormatException] like [load].
-  static Map<String, String> _parse(String text, String path) {
-    if (text.trim().isEmpty) return const {};
+  static Map<String, String> _parse(String text, String path) =>
+      readProfileEnv(text, source: path);
 
-    final Object? doc;
-    try {
-      doc = loadYaml(text);
-    } on YamlException catch (e) {
-      throw FormatException('Invalid YAML in $path: ${e.message}');
-    }
-    if (doc == null) return const {};
-    if (doc is! Map) {
-      throw FormatException('Profile $path must be a YAML mapping');
-    }
-
-    final rawEnv = doc['env'];
-    if (rawEnv == null) return const {};
-    if (rawEnv is! Map) {
-      throw FormatException('"env" in $path must be a mapping');
-    }
-    return {
-      for (final entry in rawEnv.entries)
-        '${entry.key}': entry.value == null ? '' : '${entry.value}',
-    };
+  /// The unexpanded `env` entries of the profile at [path] (empty when there
+  /// is no file), as written — `${VAR}` references intact. Throws
+  /// [FormatException] like [load].
+  static Map<String, String> readRaw(String path) {
+    final file = File(path);
+    if (!file.existsSync()) return const {};
+    return _parse(file.readAsStringSync(), path);
   }
 
   /// [raw] with each value's `${VAR}`/`$VAR` references expanded against
@@ -93,27 +78,29 @@ class NodeProfile {
   /// Writes the `PATH` entry of [path]'s profile to [pathValue], preserving any
   /// other `env` entries and surrounding comments. Creates the file (and its
   /// parent directory) from a template when it does not yet exist.
-  static void writePath(String path, String pathValue) {
+  static void writePath(String path, String pathValue) =>
+      writeEnv(path, 'PATH', pathValue);
+
+  /// Sets the `env` entry [name] of [path]'s profile to [value], like
+  /// [writePath] does for `PATH`: other entries and comments are preserved,
+  /// and a missing file (and its directory) is created from a template.
+  static void writeEnv(String path, String name, String value) {
     final file = File(path);
     final existing = file.existsSync() ? file.readAsStringSync() : '';
+    if (existing.trim().isEmpty) file.parent.createSync(recursive: true);
+    _writeAtomically(file, setProfileEnv(existing, name, value));
+  }
 
-    if (existing.trim().isEmpty) {
-      file.parent.createSync(recursive: true);
-      _writeAtomically(file, _template(pathValue));
-      return;
-    }
-
-    final doc = loadYaml(existing);
-    if (doc is Map && doc['env'] is Map) {
-      final editor = YamlEditor(existing)..update(['env', 'PATH'], pathValue);
-      _writeAtomically(file, editor.toString());
-    } else if (doc is Map) {
-      final editor = YamlEditor(existing)..update(['env'], {'PATH': pathValue});
-      _writeAtomically(file, editor.toString());
-    } else {
-      // Root is not a mapping (unexpected); replace with a fresh template.
-      _writeAtomically(file, _template(pathValue));
-    }
+  /// Removes the `env` entry [name] from [path]'s profile. Returns whether
+  /// there was one; the file is left untouched when there was not.
+  static bool removeEnv(String path, String name) {
+    final file = File(path);
+    if (!file.existsSync()) return false;
+    final existing = file.readAsStringSync();
+    final updated = removeProfileEnv(existing, name);
+    if (identical(updated, existing)) return false;
+    _writeAtomically(file, updated);
+    return true;
   }
 
   /// Replaces [file]'s content with [text] in one step: written beside it,
@@ -157,17 +144,6 @@ class NodeProfile {
   static final RegExp _varRef = RegExp(
     r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)',
   );
-
-  static String _template(String pathValue) =>
-      '# ~/.omnyshell/profile.yaml — managed by `omnyshell node`\n'
-      '# Environment applied to every shell/exec session on this node.\n'
-      '# Add your own variables under `env:`; they are preserved on PATH sync.\n'
-      'env:\n'
-      '  PATH: ${_yamlScalar(pathValue)}\n';
-
-  /// Double-quotes [s] as a YAML scalar, escaping `\` and `"`.
-  static String _yamlScalar(String s) =>
-      '"${s.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
 }
 
 /// A node's profile file, followed while the node runs, so an edit (by hand, or
