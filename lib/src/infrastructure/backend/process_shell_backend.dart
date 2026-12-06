@@ -113,6 +113,7 @@ class ProcessShellBackend implements ShellBackend {
             executable,
             args,
             comspec: nodeEnvironment['COMSPEC'] ?? 'cmd.exe',
+            nodeEnvironment: nodeEnvironment,
           )
         : null;
     final env = mergeEnvironment([

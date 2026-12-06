@@ -364,12 +364,13 @@ class PowerShellDialect extends ShellDialect {
 class CmdShellDialect extends ShellDialect {
   const CmdShellDialect();
 
-  // Put the console in UTF-8 ([ShellFamily.utf8Switch]; a node from 1.70.0
-  // starts cmd that way already, and on an older one this still fixes the
-  // output), then shrink the prompt that cmd prints before each piped command
-  // to a single `>`.
+  // Shrink the prompt that cmd prints before each piped command to a single
+  // `>`. No `chcp 65001` here: a node from 1.70.0 starts cmd on a UTF-8
+  // console already, and in a running cmd it would not change the output
+  // but would turn typed accented text into `�` (see
+  // [ShellFamily.utf8Switch]).
   @override
-  String? get initLine => '${ShellFamily.cmd.utf8Switch} & prompt \$G';
+  String? get initLine => r'prompt $G';
 
   @override
   String fullMarker(CwdMarker marker) {

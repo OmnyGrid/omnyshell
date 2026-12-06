@@ -82,6 +82,8 @@ void main() {
           contains(r'[Console]::OutputEncoding='),
         );
         expect(PowerShellDialect.utf8Setup, contains(r'$OutputEncoding='));
+        // Setting the input encoding would drop .NET's buffered stdin.
+        expect(line, isNot(contains('InputEncoding')));
         // No BOM: the encoding is built with `$false`.
         expect(line, contains(r'Text.UTF8Encoding $false'));
         // EchoFilter matches the init line's echo byte for byte; ASCII keeps
@@ -239,8 +241,8 @@ void main() {
     const dialect = CmdShellDialect();
     final marker = CwdMarker('abc');
 
-    test('init switches the console to UTF-8 and shrinks the prompt', () {
-      expect(dialect.initLine, r'chcp 65001 >nul 2>nul & prompt $G');
+    test('init shrinks the prompt, with no chcp (it would break input)', () {
+      expect(dialect.initLine, r'prompt $G');
     });
 
     test('full marker emits cwd via %CD%, token split across set /p', () {

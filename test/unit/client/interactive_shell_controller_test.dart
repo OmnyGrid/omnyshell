@@ -424,15 +424,23 @@ void main() {
       const bom = [0xEF, 0xBB, 0xBF];
       build();
       port.emitStdout(bom);
+      port.emitStderr([...bom, ...utf8.encode('não\n')]);
       echoSentLinesThen(markerLine(r'C:\Users\u\ação'));
       return pump().then((_) {
-        expect(output, isEmpty);
+        expect(utf8.decode(output), 'não\n');
         expect(prompts.single.cwd, r'C:\Users\u\ação');
-        port.emitStderr([...bom, ...utf8.encode('não\n')]);
-        return pump().then((_) {
-          expect(utf8.decode(output), 'não\n');
-        });
       });
+    });
+
+    test('after setup, a BOM is the output\'s own and is kept', () async {
+      // `type` of a file that starts with a BOM: its bytes are the output.
+      const bom = [0xEF, 0xBB, 0xBF];
+      build();
+      echoSentLinesThen(markerLine(r'C:\Users\u'));
+      await pump();
+      port.emitStderr([...bom, ...utf8.encode('x\n')]);
+      await pump();
+      expect(output, [...bom, ...utf8.encode('x\n')]);
     });
 
     test('a command\'s echo is dropped, its output kept', () async {

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:omnyshell/omnyshell.dart';
 import 'package:omnyshell/src/infrastructure/backend/windows_utf8_launch.dart';
 import 'package:test/test.dart';
@@ -14,11 +16,13 @@ void main() {
     String exe,
     List<String> args, {
     List<String> requestArgs = const [],
+    Map<String, String> nodeEnvironment = const {},
   }) => windowsUtf8Launch(
     ShellRequest(mode: mode, command: exe, args: requestArgs),
     exe,
     args,
     comspec: comspec,
+    nodeEnvironment: nodeEnvironment,
   );
 
   group('an interactive shell', () {
@@ -39,8 +43,51 @@ void main() {
     });
 
     test('cmd is wrapped too', () {
-      final l = launch(SessionMode.shell, 'cmd.exe', ['/Q'])!;
-      expect(l.environment[utf8LaunchVariable], '"cmd.exe" /Q');
+      final l = launch(SessionMode.shell, comspec, ['/Q'])!;
+      expect(l.environment[utf8LaunchVariable], '"$comspec" /Q');
+    });
+
+    group('a shell given by bare name', () {
+      late Directory bin;
+      setUp(() {
+        bin = Directory.systemTemp.createTempSync('omny_path');
+        // `<dir>\pwsh.exe`, the path the lookup checks. On POSIX this is a file
+        // whose name has a backslash, which is enough for the check.
+        File('${bin.path}\\pwsh.exe').writeAsStringSync('');
+      });
+      tearDown(() => bin.deleteSync(recursive: true));
+
+      test('is found on the node\'s PATH, and wrapped by full path', () {
+        final l = launch(
+          SessionMode.shell,
+          'pwsh',
+          ['-NoLogo'],
+          nodeEnvironment: {
+            'Path':
+                r'C:\nowhere;'
+                '${bin.path};',
+          },
+        )!;
+        expect(
+          l.environment[utf8LaunchVariable],
+          '"${bin.path}\\pwsh.exe" -NoLogo',
+        );
+      });
+
+      test('is not wrapped when the node\'s PATH lacks it', () {
+        // The wrapper's cmd would search the session's PATH, client's
+        // included, so a shell the node cannot place is left to
+        // `Process.start`.
+        expect(
+          launch(
+            SessionMode.shell,
+            'pwsh.exe',
+            [],
+            nodeEnvironment: {'PATH': r'C:\nowhere'},
+          ),
+          isNull,
+        );
+      });
     });
 
     test('a POSIX shell is left alone', () {
@@ -57,7 +104,7 @@ void main() {
 
   group('an exec', () {
     test('cmd /c runs the command in a cmd started after the switch', () {
-      final l = launch(SessionMode.exec, 'cmd.exe', [
+      final l = launch(SessionMode.exec, comspec, [
         '/c',
         'dir /b | findstr "a b"',
       ])!;
@@ -71,7 +118,7 @@ void main() {
       ]);
       // The command travels in the variable, untouched by the outer parse.
       expect(l.environment, {
-        utf8ExecVariable: '"cmd.exe" /s /c "dir /b | findstr "a b""',
+        utf8ExecVariable: '"$comspec" /s /c "dir /b | findstr "a b""',
       });
       expect(l.wrapped, isTrue);
     });
@@ -87,6 +134,26 @@ void main() {
       expect(
         l.args.last,
         '${ShellFamily.powershell.utf8Switch}; Get-ChildItem',
+      );
+    });
+
+    test('PowerShell `using` and `param` keep their first place', () {
+      for (final command in [
+        'using namespace System.Text; [StringBuilder]::new()',
+        '  Using module Foo',
+        'param(\$x) \$x',
+        'PARAM (\$x)',
+      ]) {
+        expect(
+          launch(SessionMode.exec, pwsh, ['-Command', command]),
+          isNull,
+          reason: command,
+        );
+      }
+      // Only as the opening statement.
+      expect(
+        launch(SessionMode.exec, pwsh, ['-Command', r'$using = 1']),
+        isNotNull,
       );
     });
 

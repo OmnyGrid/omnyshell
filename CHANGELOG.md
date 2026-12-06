@@ -21,10 +21,11 @@
   - One limit remains, and it comes from `cmd` itself: an interactive `cmd`
     session (used only when neither bash nor PowerShell is available) now
     prints UTF-8, but cannot read accented text typed into it.
-  - The PowerShell and `cmd` init lines run the switch too, which fixes the
+  - The PowerShell init line switches its output to UTF-8 too. This fixes the
     output of a session on an older node, though not its typed input.
-  - The client drops the UTF-8 byte-order mark Windows PowerShell may write
-    after the switch.
+  - While a Windows session is being set up, the client drops the UTF-8
+    byte-order mark Windows PowerShell may write after the switch. A BOM in
+    later output is kept.
 - **Accented text on macOS and Linux nodes run as a service.** A service is
   handed no `LANG` (launchd sets none, and neither does systemd without
   `/etc/locale.conf`, as in most containers), so its sessions ran in the C

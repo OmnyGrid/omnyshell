@@ -72,12 +72,17 @@ class ProcessShellSession implements ShellSession {
   @override
   void sendSignal(String signal) {
     final sig = _signalFromName(signal);
-    if (sig != null) {
-      if (sig == ProcessSignal.sigkill || sig == ProcessSignal.sigterm) {
-        unawaited(_killTree());
-      }
-      _process.kill(sig);
+    if (sig == null) return;
+    if (killsTree) {
+      // Windows cannot deliver a signal: `Process.kill` ends the process
+      // whatever the signal, which for a wrapper would leave the shell under
+      // it running. End the whole tree first, then the wrapper, in that order:
+      // `taskkill /T` walks the tree from the wrapper, so the wrapper must
+      // still be there when it runs.
+      unawaited(_killTree().whenComplete(() => _process.kill(sig)));
+      return;
     }
+    _process.kill(sig);
   }
 
   @override
@@ -93,7 +98,7 @@ class ProcessShellSession implements ShellSession {
 
   /// When [killsTree], ends [_process] and every process under it with
   /// `taskkill /T /F`, the wrapped shell included. Does nothing otherwise.
-  /// Called by [kill] and by [sendSignal] for a terminating signal. Failures
+  /// Called by [kill], and by [sendSignal] for any signal. Failures
   /// are ignored, because the caller kills [_process] itself next.
   Future<void> _killTree() async {
     if (!killsTree) return;

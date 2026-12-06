@@ -212,6 +212,7 @@ class InteractiveShellController {
       _privilege = scan.privilege;
     }
     if (scan.completed) {
+      _settingUp = false;
       _echo?.commandCompleted();
       _inFlight = false;
       onPassthrough(false);
@@ -227,17 +228,27 @@ class InteractiveShellController {
     }
   }
 
+  /// Whether the session is still being set up: true until the first prompt
+  /// marker completes (the one after the init line). Only during this window
+  /// does [_dropBoms] remove byte-order marks.
+  bool _settingUp = true;
+
   /// [bytes] without UTF-8 byte-order marks (`EF BB BF`), for a Windows shell
-  /// (PowerShell, `cmd`); POSIX output passes through untouched.
+  /// (PowerShell, `cmd`) while [_settingUp]. Otherwise, and for POSIX output,
+  /// it passes through untouched.
   ///
   /// A Windows PowerShell can write a BOM when its output encoding becomes
-  /// UTF-8 (the session init line, or a script that sets it). Mid-stream it
-  /// is meaningless — an invisible U+FEFF — but it would sit in front of the
-  /// echo and the prompt marker that `EchoFilter`/`CwdMarker` match. Applied
-  /// to each chunk in [_onStdout] and [_onStderr]; a BOM split across chunks
-  /// is left alone (it is a single write, so that does not happen in practice).
+  /// UTF-8, at startup on a UTF-8 console or when the init line switches it.
+  /// There it is meaningless, an invisible U+FEFF, but it would sit in front
+  /// of the echo and the prompt marker that `EchoFilter`/`CwdMarker` match.
+  /// After setup a BOM belongs to the output (say, `type` of a file that
+  /// starts with one) and is kept. Applied to each chunk in [_onStdout] and
+  /// [_onStderr]. A BOM split across chunks is left alone, since it is a single
+  /// write and that does not happen in practice.
   Uint8List _dropBoms(Uint8List bytes) {
-    if (_session.shellFamily == ShellFamily.posix) return bytes;
+    if (!_settingUp || _session.shellFamily == ShellFamily.posix) {
+      return bytes;
+    }
     var i = _indexOfBom(bytes, 0);
     if (i < 0) return bytes;
     final out = BytesBuilder(copy: false);
@@ -251,7 +262,8 @@ class InteractiveShellController {
     return out.takeBytes();
   }
 
-  /// The index of the next `EF BB BF` in [bytes] from [from], or -1.
+  /// The index of the next `EF BB BF` in [bytes] from [from], or -1. Called
+  /// only by [_dropBoms], to find each BOM in a chunk in turn.
   static int _indexOfBom(Uint8List bytes, int from) {
     for (var i = from; i + 2 < bytes.length; i++) {
       if (bytes[i] == 0xEF && bytes[i + 1] == 0xBB && bytes[i + 2] == 0xBF) {

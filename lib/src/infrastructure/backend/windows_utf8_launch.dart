@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../../domain/backend/shell_family.dart';
 import '../../domain/backend/shell_request.dart';
 import '../../domain/entities/session.dart';
@@ -54,12 +56,15 @@ const utf8ExecVariable = 'OMNYSHELL_UTF8_EXEC';
 ///   with [ShellFamily.utf8Switch]. cmd's runs in a second cmd started after
 ///   the switch (see [utf8ExecVariable]).
 ///
-/// [comspec] is the `cmd.exe` to wrap with.
+/// [comspec] is the `cmd.exe` to wrap with. A shell given by bare name is
+/// looked up on [nodeEnvironment]'s `PATH` first, and is not wrapped when it is
+/// not found there.
 ShellLaunch? windowsUtf8Launch(
   ShellRequest request,
   String executable,
   List<String> args, {
   required String comspec,
+  required Map<String, String> nodeEnvironment,
 }) {
   final family = classifyShellFamily(executable);
   final utf8Switch = family.utf8Switch;
@@ -72,6 +77,9 @@ ShellLaunch? windowsUtf8Launch(
     if (request.args.isNotEmpty || args.isEmpty) return null;
     final command = args.last;
     if (family == ShellFamily.powershell) {
+      // `using` and a script's `param(...)` must come first in a script, so
+      // those commands are left as they are, in the OEM code page.
+      if (_mustComeFirst.hasMatch(command)) return null;
       return (
         executable: executable,
         args: [...args.sublist(0, args.length - 1), '$utf8Switch; $command'],
@@ -79,7 +87,8 @@ ShellLaunch? windowsUtf8Launch(
         wrapped: false,
       );
     }
-    if (_unsafeInExecutable.hasMatch(executable)) return null;
+    final inner = _onNodePath(executable, nodeEnvironment);
+    if (inner == null || _unsafeInExecutable.hasMatch(inner)) return null;
     // cmd fixes its output code page when it starts, so a `chcp` before the
     // command in the same cmd changes nothing: the command runs in a second
     // cmd, started after the switch. It goes through [utf8ExecVariable] with
@@ -89,12 +98,14 @@ ShellLaunch? windowsUtf8Launch(
     return (
       executable: comspec,
       args: ['/d', '/v:on', '/s', '/c', '$utf8Switch& !$utf8ExecVariable!'],
-      environment: {utf8ExecVariable: '"$executable" /s /c "$command"'},
+      environment: {utf8ExecVariable: '"$inner" /s /c "$command"'},
       wrapped: true,
     );
   }
 
-  final commandLine = _plainCommandLine(executable, args);
+  final shell = _onNodePath(executable, nodeEnvironment);
+  if (shell == null) return null;
+  final commandLine = _plainCommandLine(shell, args);
   if (commandLine == null) return null;
   return (
     executable: comspec,
@@ -116,6 +127,44 @@ ShellLaunch? windowsUtf8Launch(
 /// Characters that would make `cmd` misread an executable path placed, quoted,
 /// on a wrapper's command line. Real shell paths have none of them.
 final _unsafeInExecutable = RegExp(r'[&|<>^%!"]');
+
+/// A PowerShell command opening with a statement that must come first in a
+/// script (`using …`, `param(…)`), which [windowsUtf8Launch] must not put the
+/// UTF-8 switch before.
+final _mustComeFirst = RegExp(
+  r'^\s*(using\s|param\s*\()',
+  caseSensitive: false,
+);
+
+/// [executable] as an absolute path, found on [environment]'s `PATH` (the
+/// node's) when it is a bare name, or `null` when it is not there. Used by
+/// [windowsUtf8Launch] before putting a shell on a wrapper's command line.
+/// The wrapper's `cmd` would otherwise search the session's `PATH`, which
+/// includes the client's [ShellRequest.env]. A client must not choose which
+/// binary the node runs (see `resolveShellInvocation`).
+String? _onNodePath(String executable, Map<String, String> environment) {
+  if (executable.contains(r'\') || executable.contains('/')) {
+    return executable;
+  }
+  final path = environment.entries
+      .where((e) => e.key.toUpperCase() == 'PATH')
+      .map((e) => e.value)
+      .firstOrNull;
+  if (path == null) return null;
+  final names = executable.toLowerCase().endsWith('.exe')
+      ? [executable]
+      : ['$executable.exe', executable];
+  for (final dir in path.split(';')) {
+    if (dir.trim().isEmpty) continue;
+    for (final name in names) {
+      final candidate =
+          '${dir.trim().replaceAll(RegExp(r'[\\/]+$'), '')}'
+          '\\$name';
+      if (File(candidate).existsSync()) return candidate;
+    }
+  }
+  return null;
+}
 
 /// [executable] and [args] as one `cmd` command line, or `null` when that would
 /// need quoting `cmd` might misread. Used by [windowsUtf8Launch] for the
