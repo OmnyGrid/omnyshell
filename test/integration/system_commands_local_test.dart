@@ -140,19 +140,24 @@ void main() {
     late String name;
 
     setUp(() async {
-      // A uniquely named copy of `sleep`, so killing by name cannot touch any
-      // other process on the machine.
-      // Fresh per test too: overwriting a binary another (dying) process
-      // still runs makes macOS kill the new one for an invalid signature.
-      name = 'omnysleep${pid}x${_sleeperCount++}';
+      // A uniquely named long-running process, so killing by name cannot
+      // touch any other process on the machine. Fresh per test, and short
+      // enough (≤ 15 chars) that Linux does not truncate it.
+      name = 'oms${pid % 100000}x${_sleeperCount++}';
       final exe = File('${home.path}/$name');
-      File('/bin/sleep').copySync(exe.path);
-      await Process.run('chmod', ['+x', exe.path]);
       if (Platform.isMacOS) {
-        // macOS kills a copied platform binary (SIGKILL on launch) unless it
+        // A copy of `sleep`: macOS names a script's process after its
+        // interpreter. It kills a copied platform binary on launch unless it
         // is re-signed ad hoc.
+        File('/bin/sleep').copySync(exe.path);
         await Process.run('codesign', ['-f', '-s', '-', exe.path]);
+      } else {
+        // A script: Linux names its process after the script file, while a
+        // renamed `sleep` may refuse to run (a multicall coreutils binary
+        // picks its tool from argv[0]).
+        exe.writeAsStringSync('#!/bin/sh\nwhile :; do sleep 1; done\n');
       }
+      await Process.run('chmod', ['+x', exe.path]);
       sleeper = await Process.start(exe.path, ['300']);
     });
 

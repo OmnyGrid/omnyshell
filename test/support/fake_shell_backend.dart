@@ -54,8 +54,12 @@ class FakeShellSession implements ShellSession {
   @override
   ShellFamily shellFamily = ShellFamily.posix;
 
+  /// No OS process backs this fake, so it reports none. A made-up PID would
+  /// send the node's session listing (`inspectProcess`) to whatever *real*
+  /// process holds that number — on a fresh CI runner, one the suite itself
+  /// just started — and its `ps`/`lsof` probes could stall the reply.
   @override
-  int? get pid => 4242;
+  int? get pid => null;
 
   @override
   Stream<Uint8List> get stdout => _stdout.stream;
