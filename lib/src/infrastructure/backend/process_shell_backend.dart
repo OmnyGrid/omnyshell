@@ -5,6 +5,7 @@ import '../../domain/backend/shell_request.dart';
 import '../../domain/backend/shell_session.dart';
 import '../../shared/utils/omnyshell_home.dart';
 import '../../shared/utils/pub_cache_bin.dart';
+import '../../shared/utils/utf8_locale.dart';
 import 'live_environment.dart';
 import 'process_shell_session.dart';
 import 'shell_invocation.dart';
@@ -120,6 +121,7 @@ class ProcessShellBackend implements ShellBackend {
       request.env,
       ?utf8Launch?.environment,
     ]);
+    final locale = await utf8Locale();
     final process = await Process.start(
       utf8Launch?.executable ?? executable,
       utf8Launch?.args ?? args,
@@ -129,12 +131,17 @@ class ProcessShellBackend implements ShellBackend {
       // subtly broken rather than obviously so. `withPubCacheBin` does the same
       // for the pub cache `bin` directory, so `dart pub global
       // activate`-installed CLIs (`omnyshell` among them) are runnable in a
-      // session that sources no rc. [env] is complete, so it is also what
-      // both consult instead of this process's environment.
+      // session that sources no rc. `withUtf8Locale` sets a UTF-8 `LC_CTYPE`
+      // when no locale was chosen, so a service's sessions are not stuck in
+      // the C locale. [env] is complete, so it is also what all three consult
+      // instead of this process's environment.
       environment: mergeEnvironment([
-        withPubCacheBin(
-          withUserHome(env, processEnvironment: env),
-          processEnvironment: env,
+        withUtf8Locale(
+          withPubCacheBin(
+            withUserHome(env, processEnvironment: env),
+            processEnvironment: env,
+          ),
+          locale: locale,
         ),
       ]),
       includeParentEnvironment: false,
