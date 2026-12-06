@@ -8,6 +8,7 @@ import '../../shared/utils/pub_cache_bin.dart';
 import 'live_environment.dart';
 import 'process_shell_session.dart';
 import 'shell_invocation.dart';
+import 'windows_utf8_launch.dart';
 
 /// A [ShellBackend] that runs commands and interactive shells as OS processes.
 ///
@@ -103,14 +104,25 @@ class ProcessShellBackend implements ShellBackend {
     // this process's by `Process.start`: that merge matches names by exact
     // case, so a profile `PATH` next to the inherited `Path` reached the child
     // as two variables, the first (stale) one winning.
+    // On Windows, PowerShell and cmd are made to speak UTF-8 rather than the
+    // console's OEM code page; see `windowsUtf8Launch`.
+    final utf8Launch = Platform.isWindows
+        ? windowsUtf8Launch(
+            request,
+            executable,
+            args,
+            comspec: nodeEnvironment['COMSPEC'] ?? 'cmd.exe',
+          )
+        : null;
     final env = mergeEnvironment([
       nodeEnvironment,
       _ptyEnv(request),
       request.env,
+      ?utf8Launch?.environment,
     ]);
     final process = await Process.start(
-      executable,
-      args,
+      utf8Launch?.executable ?? executable,
+      utf8Launch?.args ?? args,
       workingDirectory: cwd,
       // `withUserHome` only fills in `HOME` when nothing supplies one — a node
       // run as a service is handed no `HOME`, and a shell without one is
@@ -129,7 +141,9 @@ class ProcessShellBackend implements ShellBackend {
     );
     return ProcessShellSession(
       process,
+      // The shell's family, not the wrapper's (which is always cmd).
       shellFamily: classifyShellFamily(executable),
+      killsTree: utf8Launch?.wrapped ?? false,
     );
   }
 

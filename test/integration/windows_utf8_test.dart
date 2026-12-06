@@ -13,8 +13,8 @@ import 'package:test/test.dart';
 /// Accented text across a Windows node's pipe sessions, which used to travel
 /// in the console's OEM code page (cp850 on a Portuguese system) while
 /// clients speak UTF-8. The PowerShell interactive cases live in
-/// `powershell_session_test.dart`; these cover the node's console switch
-/// (`useUtf8Console`), exec sessions, and `cmd.exe`.
+/// `powershell_session_test.dart`. These cover exec sessions and `cmd.exe`,
+/// started the way `windowsUtf8Launch` makes them speak UTF-8.
 void main() {
   late Directory dir;
 
@@ -30,30 +30,12 @@ void main() {
     }
   });
 
-  group('with the node console in UTF-8', () {
-    ConsoleCodePages? previous;
-
-    setUp(() {
-      previous = useUtf8Console();
-      if (previous == null) {
-        markTestSkipped('this test process has no console to switch');
-      }
-    });
-
-    tearDown(() => previous?.restore());
-
-    test('the console reports UTF-8 for input and output', () {
-      if (previous == null) return;
-      final now = currentConsoleCodePages()!;
-      expect((now.input, now.output), (65001, 65001));
-    });
-
+  group('exec sessions', () {
     for (final (label, family) in [
       ('PowerShell', ShellFamily.powershell),
       ('cmd', ShellFamily.cmd),
     ]) {
       test('$label exec output is UTF-8', () async {
-        if (previous == null) return;
         final command = family == ShellFamily.cmd
             ? 'echo ação'
             : 'Write-Output "ação"';
@@ -67,7 +49,6 @@ void main() {
     }
 
     test('an exec with no family (cmd /c) lists an accented file', () async {
-      if (previous == null) return;
       File('${dir.path}\\ação.txt').writeAsStringSync('x');
       final r = await localExec(
         ProcessShellBackend(workingDirectory: dir.path),
@@ -77,7 +58,33 @@ void main() {
     });
   });
 
-  group('an interactive cmd session (init line only)', () {
+  test('killing a wrapped shell session ends the shell too', () async {
+    // PowerShell runs under the `cmd` wrapper that starts it in UTF-8: the
+    // kill must reach it, or it would keep the session's pipes open.
+    final session = await ProcessShellBackend(
+      workingDirectory: dir.path,
+    ).start(ShellRequest(mode: SessionMode.shell, command: 'powershell.exe'));
+    final out = StringBuffer();
+    final shellPid = Completer<int>();
+    session.stdout.listen((bytes) {
+      out.write(utf8.decode(bytes, allowMalformed: true));
+      final m = RegExp(r'pid=(\d+)').firstMatch(out.toString());
+      if (m != null && !shellPid.isCompleted) {
+        shellPid.complete(int.parse(m.group(1)!));
+      }
+    });
+    session.stderr.listen((_) {});
+    session.writeStdin(utf8.encode('"pid=" + \$PID\n'));
+    final pid = await shellPid.future.timeout(const Duration(seconds: 60));
+    expect(pid, isNot(session.pid), reason: 'the shell is wrapped');
+
+    await session.kill();
+    await session.exitCode.timeout(const Duration(seconds: 30));
+    final list = await Process.run('tasklist', ['/FI', 'PID eq $pid', '/NH']);
+    expect('${list.stdout}', isNot(contains('$pid')));
+  });
+
+  group('an interactive cmd session', () {
     test('echoes accented text and reads accented input as UTF-8', () async {
       final shell = await _CmdSession.start(dir.path);
       addTearDown(shell.close);

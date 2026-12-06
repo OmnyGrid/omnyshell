@@ -2970,10 +2970,6 @@ class NodeStartCommand extends Command<void> {
       defaultShell: shell,
       baseEnvironmentFor: profileEnv,
     );
-    // Sessions inherit this process's console, and a Windows console program
-    // speaks its console's code page over pipes (cp850 on a Portuguese
-    // system): switch it to UTF-8 so accented text travels intact both ways.
-    final consolePages = _useUtf8ConsoleOnWindows();
     final ShellBackend backend;
     switch (args['pty-backend'] as String) {
       case 'native':
@@ -3024,29 +3020,10 @@ class NodeStartCommand extends Command<void> {
     stdout.writeln('Node "$id" registered and serving sessions.');
     ProcessSignal.sigint.watch().listen((_) async {
       await node.shutdown();
-      // The console keeps a code page after we exit: give the user's window
-      // back the one it had.
-      consolePages?.restore();
       exit(0);
     });
     await Completer<void>().future;
   }
-}
-
-/// On Windows, puts this process's console in UTF-8 (see `useUtf8Console`)
-/// and returns the code pages it had, for restoring on exit; `null` elsewhere
-/// or when there is no console to switch (then says so once, since sessions
-/// will speak the OEM code page). Used by `node start` and `omnyshell local`.
-ConsoleCodePages? _useUtf8ConsoleOnWindows() {
-  if (!Platform.isWindows) return null;
-  final pages = useUtf8Console();
-  if (pages == null) {
-    stderr.writeln(
-      'warning: could not switch the console to UTF-8; non-ASCII text in '
-      'sessions may be garbled',
-    );
-  }
-  return pages;
 }
 
 // --- service (install Hub/Node as an OS service) ------------------------------
@@ -4695,29 +4672,21 @@ class LocalShellCommand extends Command<void> {
           )
         : null;
 
-    // As for a node: the local shell inherits this console, so put it in
-    // UTF-8 — matching the UTF-8 the line editor writes and sends — and give
-    // the window its code page back when the session ends.
-    final consolePages = _useUtf8ConsoleOnWindows();
+    final ShellSession shellSession;
     try {
-      final ShellSession shellSession;
-      try {
-        shellSession = await backend.start(
-          ShellRequest(mode: SessionMode.shell, pty: pty),
-        );
-      } on Object catch (e) {
-        throw _CliError('failed to start local shell: $e');
-      }
-      final session = LocalShellSession(shellSession);
-
-      exitCode = await _runLocalInteractiveSession(
-        session: session,
-        completionBackend: pipe,
-        pty: pty,
+      shellSession = await backend.start(
+        ShellRequest(mode: SessionMode.shell, pty: pty),
       );
-    } finally {
-      consolePages?.restore();
+    } on Object catch (e) {
+      throw _CliError('failed to start local shell: $e');
     }
+    final session = LocalShellSession(shellSession);
+
+    exitCode = await _runLocalInteractiveSession(
+      session: session,
+      completionBackend: pipe,
+      pty: pty,
+    );
   }
 }
 

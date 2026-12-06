@@ -25,8 +25,6 @@ export 'src/infrastructure/backend/pty/script_pty_shell_backend.dart';
 export 'src/infrastructure/backend/pty/script_pty_shell_session.dart';
 export 'src/infrastructure/backend/pty/winpty_shell_backend.dart';
 export 'src/infrastructure/backend/pty/winpty_shell_session.dart';
-export 'src/infrastructure/backend/windows_console.dart'
-    show ConsoleCodePages, useUtf8Console, currentConsoleCodePages;
 
 /// Friendly alias for [NodeRuntime], the embeddable OmnyShell node.
 typedef OmnyShellNode = NodeRuntime;

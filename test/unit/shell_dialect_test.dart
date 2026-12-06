@@ -240,7 +240,7 @@ void main() {
     final marker = CwdMarker('abc');
 
     test('init switches the console to UTF-8 and shrinks the prompt', () {
-      expect(dialect.initLine, r'chcp 65001>nul & prompt $G');
+      expect(dialect.initLine, r'chcp 65001 >nul 2>nul & prompt $G');
     });
 
     test('full marker emits cwd via %CD%, token split across set /p', () {

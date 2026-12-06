@@ -18,8 +18,18 @@ class ProcessShellSession implements ShellSession {
   @override
   final ShellFamily shellFamily;
 
+  /// Whether stopping the session stops [_process]'s whole process tree (Windows
+  /// only). Set when [_process] is a wrapper around the shell (see
+  /// `windowsUtf8Launch`): killing only the wrapper would leave the shell
+  /// running, holding the session's pipes open.
+  final bool killsTree;
+
   /// Wraps an already-started OS [Process] launched as [shellFamily].
-  ProcessShellSession(this._process, {this.shellFamily = ShellFamily.posix});
+  ProcessShellSession(
+    this._process, {
+    this.shellFamily = ShellFamily.posix,
+    this.killsTree = false,
+  });
 
   @override
   int? get pid => _process.pid;
@@ -63,17 +73,40 @@ class ProcessShellSession implements ShellSession {
   void sendSignal(String signal) {
     final sig = _signalFromName(signal);
     if (sig != null) {
+      if (sig == ProcessSignal.sigkill || sig == ProcessSignal.sigterm) {
+        unawaited(_killTree());
+      }
       _process.kill(sig);
     }
   }
 
   @override
   Future<void> kill() async {
+    await _killTree();
     _process.kill(ProcessSignal.sigkill);
     try {
       await _process.stdin.close();
     } on Object {
       // Ignore.
+    }
+  }
+
+  /// When [killsTree], ends [_process] and every process under it with
+  /// `taskkill /T /F`, the wrapped shell included. Does nothing otherwise.
+  /// Called by [kill] and by [sendSignal] for a terminating signal. Failures
+  /// are ignored, because the caller kills [_process] itself next.
+  Future<void> _killTree() async {
+    if (!killsTree) return;
+    final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+    try {
+      await Process.run('$systemRoot\\System32\\taskkill.exe', [
+        '/T',
+        '/F',
+        '/PID',
+        '${_process.pid}',
+      ]);
+    } on Object {
+      // Already gone, or no taskkill: the caller's kill is the fallback.
     }
   }
 

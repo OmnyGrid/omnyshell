@@ -10,15 +10,18 @@
   - an accented working directory broke the prompt and TAB completion.
 
   Now:
-  - `omnyshell node start` and `omnyshell local` put their console in UTF-8
-    (code page 65001), which every session inherits, and restore the previous
-    code page on exit.
-  - The PowerShell and `cmd` session init lines switch to UTF-8 too, so
-    interactive sessions are fixed even against an older node.
+  - The node (and `omnyshell local`) starts an interactive PowerShell or `cmd`
+    through `cmd /c "chcp 65001 & <shell>"`, so the shell starts on a UTF-8
+    console. Both shells pick how they decode stdin at startup, so this is
+    what fixes typed input. Killing such a session kills the whole process
+    tree, so the shell under the wrapper ends too.
+  - Exec sessions through `cmd` or PowerShell (TAB completion, `:find`,
+    `:ps`, the IDE and AI runners) run the same UTF-8 switch before the
+    command.
+  - The PowerShell and `cmd` init lines run the switch too, which fixes the
+    output of a session on an older node, though not its typed input.
   - The client drops the UTF-8 byte-order mark Windows PowerShell may write
     after the switch.
-- **Library:** `useUtf8Console`, `currentConsoleCodePages` and
-  `ConsoleCodePages` are exported from `omnyshell_node.dart`.
 
 ## 1.69.0
 
