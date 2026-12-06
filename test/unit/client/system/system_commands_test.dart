@@ -303,13 +303,16 @@ void main() {
       () {
         expect(posixPsScript(NodeOs.linux), contains('user:64='));
         expect(posixPsScript(NodeOs.macos), isNot(contains('user:64')));
+        // Every process: `-axo` means "only those with a tty" to procps.
+        expect(posixPsScript(NodeOs.linux), contains('ps -Ao pid=,comm='));
+        expect(windowsLocalIpsScript, startsWith("'@@tsv';"));
         expect(windowsPsScript(withUsers: false), isNot(contains('GetOwner')));
         expect(windowsPsScript(withUsers: true), contains('GetOwner'));
       },
     );
 
     test(':ps filters, sorts by CPU and reports counts', () async {
-      final node = _Node(os: 'macos', replies: {'ps -axo': _ok(mac)});
+      final node = _Node(os: 'macos', replies: {'ps -Ao': _ok(mac)});
       final out = await _run(':ps', node);
       expect(out[1], contains('Google'));
       expect(out.last, '2 of 2 matching (2 total), sorted by cpu');
@@ -352,7 +355,7 @@ void main() {
 
     test('refuses protected PIDs and unknown names', () async {
       expect((await _run(':kill 4', _Node())).single, contains('refusing'));
-      final node = _Node(replies: {'ps -axo': _ok('@@\tme\t1\n@@\n')});
+      final node = _Node(replies: {'ps -Ao': _ok('@@\tme\t1\n@@\n')});
       expect(
         (await _run(':kill ghost -y', node)).single,
         contains('no process named'),

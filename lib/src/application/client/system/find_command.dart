@@ -144,11 +144,23 @@ String windowsFindScript(FindQuery q) {
     ..write('try{\$root=(Resolve-Path -LiteralPath $dir -ErrorAction Stop)')
     ..write(r'.ProviderPath}catch{')
     ..write('[Console]::Error.WriteLine(\'no such directory: \'+$dir);exit 2};')
+    // The root as each listing spells it: `Resolve-Path` keeps an 8.3 short
+    // name (`C:\Users\RUNNER~1\…`) where `Get-ChildItem` reports the long
+    // one, so a single `Substring($root.Length)` can cut a path in the wrong
+    // place. Every spelling is tried, longest first; a direct child's parent
+    // is the one the recursive listing uses.
+    ..write(
+      r'$c=Get-ChildItem -LiteralPath $root -Force|Select-Object -First 1;',
+    )
+    ..write(r'$pre=@($root,(Get-Item -LiteralPath $root -Force).FullName)+')
+    ..write(r'@(if($c){Split-Path -Parent $c.FullName})|')
+    ..write(r'Sort-Object Length -Descending;')
     // `-Force` lists hidden-attribute entries too; dot-entries are filtered
     // by [where] unless asked for.
     ..write('Get-ChildItem -LiteralPath \$root -Recurse -Force$kind$depth | ')
-    ..write(r'ForEach-Object{$r=$_.FullName.Substring($root.Length)')
-    ..write(r".TrimStart('\','/');")
+    ..write(r'ForEach-Object{$f=$_.FullName;$r=$f;foreach($p in $pre){')
+    ..write(r'if($f.StartsWith($p,[StringComparison]::OrdinalIgnoreCase))')
+    ..write(r"{$r=$f.Substring($p.Length);break}};$r=$r.TrimStart('\','/');")
     ..write('if($where){\$r}}');
   // `Select-Object -First` stops the pipeline once it has enough, so a broad
   // search of a large tree ends early.

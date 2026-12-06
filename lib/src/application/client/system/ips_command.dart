@@ -74,7 +74,8 @@ String posixLocalIpsScript(NodeOs os) => os == NodeOs.linux
 /// The PowerShell script listing addresses as tab-separated
 /// `alias family ip prefix` lines, after an `@@tsv` header.
 const windowsLocalIpsScript =
-    r'echo @@tsv;Get-NetIPAddress | ForEach-Object{'
+    // Quoted: a bare `@@` is splatting syntax to PowerShell (a parse error).
+    r"'@@tsv';Get-NetIPAddress | ForEach-Object{"
     r'[Console]::Out.WriteLine($_.InterfaceAlias+[char]9+$_.AddressFamily+'
     r'[char]9+$_.IPAddress+[char]9+$_.PrefixLength)}';
 

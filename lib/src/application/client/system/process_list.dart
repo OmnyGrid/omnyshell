@@ -69,12 +69,16 @@ const _linuxCommMax = 15;
 /// `args` both may hold spaces, so each gets its own `ps` run with the PID
 /// first, joined by PID when parsing. Linux needs `user:64` because its `ps`
 /// otherwise shows a long user name as a uid.
+///
+/// `-A` (every process) is the one spelling both userlands agree on: to
+/// procps, `-axo` means `-a`, which lists only processes with a terminal —
+/// leaving out every daemon and anything a node started.
 String posixPsScript(NodeOs os) {
   final user = os == NodeOs.linux ? 'user:64' : 'user';
   return "printf '$_section\\t%s\\t%s\\n' \"\$(id -un)\" \"\$\$\"; "
-      'ps -axo pid=,comm=; '
+      'ps -Ao pid=,comm=; '
       "echo '$_section'; "
-      'ps -axo pid=,ppid=,$user=,%cpu=,%mem=,rss=,args=';
+      'ps -Ao pid=,ppid=,$user=,%cpu=,%mem=,rss=,args=';
 }
 
 /// The PowerShell listing script. Prints the same header, then one TSV line

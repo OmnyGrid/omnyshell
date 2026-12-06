@@ -18,7 +18,7 @@ import 'command_line.dart';
 /// The operating-system family of a node, as far as the system commands'
 /// scripts care.
 enum NodeOs {
-  /// macOS, and the BSDs, which share its userland (`ps -axo`, `ifconfig`).
+  /// macOS, and the BSDs, which share its userland (`ps`, `ifconfig`).
   macos,
 
   /// Linux and any other POSIX system with GNU-style tools.
