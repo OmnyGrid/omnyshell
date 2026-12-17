@@ -7,8 +7,13 @@
   key decoder and terminal drivers behind `:ide` and `omnyshell dashboard`
   now come from `package:omnytui`, as do the dashboard's forms, pager,
   confirmation dialog and info lists. `omnyshell_client_web.dart` still
-  exports the same terminal types. The only visible change: Esc now answers
-  "no" to a dashboard confirmation, as `n` does.
+  exports the same terminal types. Small visible changes in the dashboard:
+  - Esc answers "no" to a confirmation, as `n` does.
+  - In a form, Home and End jump to the first field and to Submit.
+  - Backspace removes a whole character, so an emoji goes in one press
+    (it used to leave half of it).
+  - On a short terminal a form scrolls to keep the focused field in view
+    (fields that did not fit used to be hidden).
 
 ## 1.70.0
 
