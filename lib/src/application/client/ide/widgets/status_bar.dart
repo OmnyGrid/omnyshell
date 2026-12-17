@@ -1,6 +1,4 @@
-import '../tui/geometry.dart';
-import '../tui/screen_buffer.dart';
-import 'palette.dart';
+import 'package:omnytui/omnytui.dart' show Palette, Rect, ScreenBuffer;
 
 /// Paints the bottom status bar: the file path and modified/read-only flags on
 /// the left, and the language, git branch and caret position on the right. A

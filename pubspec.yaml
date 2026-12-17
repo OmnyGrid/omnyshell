@@ -4,7 +4,7 @@ description: >-
   connect to a Hub by node identity (not host:port); the Hub authenticates,
   authorizes and brokers encrypted sessions to Nodes over WebSocket-on-TLS.
   Ships Hub, Node, Client and CLI implementations behind first-class Dart APIs.
-version: 1.70.0
+version: 1.70.1
 repository: https://github.com/OmnyGrid/omnyshell
 
 environment:
@@ -24,6 +24,7 @@ dependencies:
   meta: ^1.19.0
   omnydrive: ^1.12.4
   omnyhub: ^1.9.2
+  omnytui: ^1.0.0
   path: ^1.9.1
   pointycastle: ^4.0.0
   pub_semver: ^2.2.1

@@ -1,9 +1,7 @@
+import 'package:omnytui/omnytui.dart' show Color, Palette, Rect, ScreenBuffer;
+
 import '../git/git_status.dart';
 import '../model/file_tree.dart';
-import '../tui/geometry.dart';
-import '../tui/screen_buffer.dart';
-import '../tui/style.dart';
-import 'palette.dart';
 
 /// Paints the file-tree pane: one row per visible node, with an expand chevron
 /// for directories, indentation by depth, and a colour drawn from the node's

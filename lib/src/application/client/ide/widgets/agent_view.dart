@@ -1,7 +1,6 @@
+import 'package:omnytui/omnytui.dart' show Palette, Rect, ScreenBuffer;
+
 import '../agent/agent_panel.dart';
-import '../tui/geometry.dart';
-import '../tui/screen_buffer.dart';
-import 'palette.dart';
 
 /// Renders the AI agent panel into [rect]: a title bar (with the working
 /// context), a word-wrapped conversation area, and the prompt input line.

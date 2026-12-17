@@ -3,8 +3,7 @@
 // the way `:ide` and the dashboard do (a first frame with no previous one,
 // then diffs, then a resize) so AOT-only miscompilations surface as a crash.
 // `dart test` runs under the JIT, which never reproduced them.
-import 'package:omnyshell/src/application/client/ide/tui/screen_buffer.dart';
-import 'package:omnyshell/src/application/client/ide/tui/style.dart';
+import 'package:omnytui/omnytui.dart' show ScreenBuffer, Style;
 
 void main(List<String> args) {
   // Sizes come from argv so the compiler cannot fold them to constants.

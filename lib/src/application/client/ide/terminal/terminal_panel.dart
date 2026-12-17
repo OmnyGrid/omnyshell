@@ -1,9 +1,10 @@
 import 'dart:async';
 
+import 'package:omnytui/omnytui.dart' show KeyEvent, KeyType;
+
 import '../ide_command_support.dart'
     show idePathContext, normalizeIdePath, posixQuote;
 import '../model/scrollback_offset.dart';
-import '../tui/key.dart';
 import 'command_runner.dart';
 
 /// The state and behaviour of the IDE's integrated terminal panel: a scrollback

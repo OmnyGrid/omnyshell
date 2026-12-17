@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert' show LineSplitter;
 
+import 'package:omnytui/omnytui.dart';
+
 import '../../../domain/entities/node_descriptor.dart';
 import '../../../domain/entities/detached_session_info.dart';
 import '../../../domain/entities/hub_info.dart';
@@ -17,14 +19,6 @@ import '../../../protocol/control_message.dart' show DriveCredentialEntry;
 import '../drive/drive_manager.dart' show SyncOutcome, DriveChanges;
 import '../drive/mount_store.dart' show MountRecord;
 import '../hub_info_view.dart';
-import '../ide/tui/geometry.dart';
-import '../ide/tui/key.dart';
-import '../ide/tui/key_decoder.dart';
-import '../ide/tui/screen_buffer.dart';
-import '../ide/tui/style.dart';
-import '../ide/tui/terminal_driver.dart';
-import '../ide/widgets/input_dialog.dart';
-import '../ide/widgets/palette.dart';
 import '../tunnel_http_options.dart' show describeTunnelCache;
 import 'dashboard_backend.dart';
 
@@ -43,74 +37,6 @@ enum _Screen {
   driveDetail,
   ai,
   hub,
-}
-
-/// A pending yes/no confirmation (the terminate-session prompt). While active it
-/// captures input: `y`/Enter runs [onYes], `n` dismisses it.
-class _Confirm {
-  _Confirm({required this.title, required this.hint, required this.onYes});
-
-  final String title;
-  final String hint;
-  final Future<void> Function() onYes;
-}
-
-/// The kind of a [_Field] in a modal [_Form].
-enum _FieldKind { text, secret, toggle, choice }
-
-/// One editable field in a modal [_Form].
-class _Field {
-  _Field.text(this.label, {this.value = ''})
-    : kind = _FieldKind.text,
-      choices = const [];
-  _Field.secret(this.label)
-    : kind = _FieldKind.secret,
-      value = '',
-      choices = const [];
-  _Field.toggle(this.label, {bool on = false})
-    : kind = _FieldKind.toggle,
-      value = on ? 'on' : 'off',
-      choices = const [];
-  _Field.choice(this.label, this.choices, {String? value})
-    : kind = _FieldKind.choice,
-      value = value ?? (choices.isEmpty ? '' : choices.first);
-
-  final String label;
-  final _FieldKind kind;
-  final List<String> choices;
-  String value;
-
-  bool get isOn => value == 'on';
-}
-
-/// A modal multi-field input form (tunnel open, drive mount, AI config), modelled
-/// on the login screen's field-focus pattern. While active it captures input;
-/// Enter on the Submit row runs [onSubmit] (returning `true` closes the form,
-/// `false` keeps it open for a validation retry), Esc cancels.
-class _Form {
-  _Form({
-    required this.title,
-    required this.fields,
-    required this.onSubmit,
-    this.hint,
-  });
-
-  final String title;
-  final List<_Field> fields;
-  final String? hint;
-  final Future<bool> Function(List<_Field> fields) onSubmit;
-
-  /// Focus index; `fields.length` is the Submit row.
-  int focus = 0;
-}
-
-/// A read-only scrollable text overlay (a pager) used for file diffs and the AI
-/// test report. Esc closes it.
-class _Pager {
-  _Pager(this.title, this.lines);
-  final String title;
-  final List<String> lines;
-  int scroll = 0;
 }
 
 /// One row of a node's Info tab or the Hub tab: a section heading (just
@@ -168,9 +94,9 @@ class DashboardApp {
   String? _messageHint;
   bool _messageIsError = false;
   bool _loading = false;
-  _Confirm? _confirm;
-  _Form? _form;
-  _Pager? _pager;
+  Confirm? _confirm;
+  Form? _form;
+  Pager? _pager;
 
   // Login screen state.
   AuthSnapshot _auth = const AuthSnapshot();
@@ -450,115 +376,33 @@ class DashboardApp {
     }
   }
 
-  Future<void> _handleConfirmKey(KeyEvent key, _Confirm confirm) async {
-    final yes =
-        key.type == KeyType.enter ||
-        (key.type == KeyType.char && (key.text == 'y' || key.text == 'Y'));
-    final no = key.type == KeyType.char && (key.text == 'n' || key.text == 'N');
-    if (yes) {
-      _confirm = null;
-      await confirm.onYes();
-    } else if (no) {
-      _confirm = null;
+  /// Answers the open [confirm]. The dialog is closed before its action runs,
+  /// so a busy message the action shows renders without it.
+  Future<void> _handleConfirmKey(KeyEvent key, Confirm confirm) async {
+    switch (Confirm.answer(key)) {
+      case true:
+        _confirm = null;
+        await confirm.onYes();
+      case false:
+        _confirm = null;
+      case null:
+        break;
     }
   }
 
   // ---- Modal form ----------------------------------------------------------
 
-  Future<void> _handleFormKey(KeyEvent key, _Form form) async {
-    final n = form.fields.length + 1; // + Submit row
-    final field = form.focus < form.fields.length
-        ? form.fields[form.focus]
-        : null;
-    switch (key.type) {
-      case KeyType.escape:
-        _form = null;
-      case KeyType.up:
-      case KeyType.backTab:
-        form.focus = (form.focus - 1 + n) % n;
-      case KeyType.down:
-      case KeyType.tab:
-        form.focus = (form.focus + 1) % n;
-      case KeyType.enter:
-        if (form.focus == form.fields.length) {
-          if (await form.onSubmit(form.fields)) _form = null;
-        } else {
-          form.focus = (form.focus + 1) % n;
-        }
-      case KeyType.left:
-      case KeyType.right:
-        if (field != null) {
-          _formCycle(field, key.type == KeyType.right ? 1 : -1);
-        }
-      case KeyType.backspace:
-        if (field != null &&
-            (field.kind == _FieldKind.text ||
-                field.kind == _FieldKind.secret) &&
-            field.value.isNotEmpty) {
-          field.value = field.value.substring(0, field.value.length - 1);
-        }
-      case KeyType.char:
-        if (field == null || key.text.isEmpty) break;
-        if (field.kind == _FieldKind.toggle && key.text == ' ') {
-          field.value = field.isOn ? 'off' : 'on';
-        } else if (field.kind == _FieldKind.choice && key.text == ' ') {
-          _formCycle(field, 1);
-        } else if (field.kind == _FieldKind.text ||
-            field.kind == _FieldKind.secret) {
-          field.value += key.text;
-        }
-      default:
-        break;
-    }
-  }
-
-  void _formCycle(_Field field, int delta) {
-    if (field.kind == _FieldKind.toggle) {
-      field.value = field.isOn ? 'off' : 'on';
-    } else if (field.kind == _FieldKind.choice && field.choices.isNotEmpty) {
-      final i = field.choices.indexOf(field.value);
-      final next = (i + delta + field.choices.length) % field.choices.length;
-      field.value = field.choices[next];
-    }
+  /// Routes [key] to the open [form]. It is closed only if it is still the
+  /// open one: a submit handler may have opened a pager or another form.
+  Future<void> _handleFormKey(KeyEvent key, Form form) async {
+    if (await form.handleKey(key) && identical(_form, form)) _form = null;
   }
 
   // ---- Pager ---------------------------------------------------------------
 
-  void _handlePagerKey(KeyEvent key, _Pager pager) {
+  void _handlePagerKey(KeyEvent key, Pager pager) {
     final page = (_terminal.size.rows - 4).clamp(1, 1 << 20);
-    switch (key.type) {
-      case KeyType.escape:
-      case KeyType.enter:
-        _pager = null;
-      case KeyType.up:
-        pager.scroll = (pager.scroll - 1).clamp(
-          0,
-          _maxIndex(pager.lines.length),
-        );
-      case KeyType.down:
-        pager.scroll = (pager.scroll + 1).clamp(
-          0,
-          _maxIndex(pager.lines.length),
-        );
-      case KeyType.pageUp:
-        pager.scroll = (pager.scroll - page).clamp(
-          0,
-          _maxIndex(pager.lines.length),
-        );
-      case KeyType.pageDown:
-        pager.scroll = (pager.scroll + page).clamp(
-          0,
-          _maxIndex(pager.lines.length),
-        );
-      case KeyType.home:
-        pager.scroll = 0;
-      case KeyType.end:
-        pager.scroll = _maxIndex(pager.lines.length);
-      case KeyType.char:
-        if (key.text == 'q') _pager = null;
-      default:
-        break;
-    }
+    if (pager.handleKey(key, pageSize: page)) _pager = null;
   }
 
   // ---- Login screen --------------------------------------------------------
@@ -988,7 +832,7 @@ class DashboardApp {
     final s = _selectedSession;
     final node = _currentNode;
     if (s == null || node == null) return;
-    _confirm = _Confirm(
+    _confirm = Confirm(
       title: 'Terminate session?',
       hint: '${s.shortId} on ${node.id.value}  ·  y = terminate · n = cancel',
       onYes: () async {
@@ -1189,14 +1033,14 @@ class DashboardApp {
   void _openCredentialForm() {
     final node = _currentNode;
     if (node == null) return;
-    _form = _Form(
+    _form = Form(
       title: 'Add git credential on ${node.id.value}',
       hint: 'Tab move · Space toggle · Enter submit · Esc cancel',
       fields: [
-        _Field.text('Host (e.g. github.com)'),
-        _Field.toggle('Use username + password'),
-        _Field.secret('PAT / password'),
-        _Field.text('Username (for user/pass, or PAT user)'),
+        FormField.text('Host (e.g. github.com)'),
+        FormField.toggle('Use username + password'),
+        FormField.secret('PAT / password'),
+        FormField.text('Username (for user/pass, or PAT user)'),
       ],
       onSubmit: (f) async {
         final host = f[0].value.trim();
@@ -1238,7 +1082,7 @@ class DashboardApp {
     final entry = _selectedCredential;
     final node = _currentNode;
     if (entry == null || node == null) return;
-    _confirm = _Confirm(
+    _confirm = Confirm(
       title: 'Remove credential?',
       hint: '${entry.host} on ${node.id.value}  ·  y = remove · n = cancel',
       onYes: () async {
@@ -1315,18 +1159,18 @@ class DashboardApp {
   }
 
   void _openTunnelForm() {
-    _form = _Form(
+    _form = Form(
       title: 'Open tunnel',
       hint: 'Tab move · Space toggle · Enter submit · Esc cancel',
       fields: [
-        _Field.toggle('Local (this machine)'),
-        _Field.text('Node'),
-        _Field.text('Target port'),
-        _Field.text('Public port (optional)'),
-        _Field.toggle('Secure (TLS)'),
-        _Field.toggle('HTTP headers'),
-        _Field.toggle('HTTP cache'),
-        _Field.toggle('Cache private'),
+        FormField.toggle('Local (this machine)'),
+        FormField.text('Node'),
+        FormField.text('Target port'),
+        FormField.text('Public port (optional)'),
+        FormField.toggle('Secure (TLS)'),
+        FormField.toggle('HTTP headers'),
+        FormField.toggle('HTTP cache'),
+        FormField.toggle('Cache private'),
       ],
       onSubmit: (f) async {
         final local = f[0].isOn;
@@ -1382,7 +1226,7 @@ class DashboardApp {
   void _confirmCloseTunnel() {
     final t = _selectedTunnel;
     if (t == null) return;
-    _confirm = _Confirm(
+    _confirm = Confirm(
       title: 'Close tunnel?',
       hint: '${t.shortId}  ·  y = close · n = cancel',
       onYes: () async {
@@ -1483,16 +1327,16 @@ class DashboardApp {
   }
 
   void _openMountForm() {
-    _form = _Form(
+    _form = Form(
       title: 'Mount',
       hint: 'Tab move · Space toggle · Enter submit · Esc cancel',
       fields: [
-        _Field.toggle('Git source'),
-        _Field.text('Local dir / git URL'),
-        _Field.text('Target (node:/remote/path)'),
-        _Field.text('Name (optional)'),
-        _Field.text('Branch (git, optional)'),
-        _Field.toggle('Read-write'),
+        FormField.toggle('Git source'),
+        FormField.text('Local dir / git URL'),
+        FormField.text('Target (node:/remote/path)'),
+        FormField.text('Name (optional)'),
+        FormField.text('Branch (git, optional)'),
+        FormField.toggle('Read-write'),
       ],
       onSubmit: (f) async {
         final git = f[0].isOn;
@@ -1551,7 +1395,7 @@ class DashboardApp {
   void _confirmUnmount() {
     final m = _selectedMount;
     if (m == null) return;
-    _confirm = _Confirm(
+    _confirm = Confirm(
       title: 'Unmount?',
       hint: '${m.id}  ·  y = unmount (keeps node files) · n = cancel',
       onYes: () async {
@@ -1629,10 +1473,10 @@ class DashboardApp {
   void _openDiffForm() {
     final m = _currentMount;
     if (m == null) return;
-    _form = _Form(
+    _form = Form(
       title: 'Diff file',
       hint: 'Enter submit · Esc cancel',
-      fields: [_Field.text('File path (relative to mount)')],
+      fields: [FormField.text('File path (relative to mount)')],
       onSubmit: (f) async {
         final path = f[0].value.trim();
         if (path.isEmpty) {
@@ -1642,7 +1486,7 @@ class DashboardApp {
         _setBusy('Diffing $path…');
         try {
           final d = await _backend.diffFile(m.id, path);
-          _pager = _Pager(
+          _pager = Pager(
             'diff · ${m.id} · $path',
             const LineSplitter().convert(formatFileDiff(d)),
           );
@@ -1658,16 +1502,16 @@ class DashboardApp {
   void _openResolveForm() {
     final m = _currentMount;
     if (m == null) return;
-    _form = _Form(
+    _form = Form(
       title: 'Resolve conflict',
       hint: 'Space/←→ cycle strategy · Enter submit · Esc cancel',
       fields: [
-        _Field.choice('Strategy', const [
+        FormField.choice('Strategy', const [
           'accept-local',
           'accept-origin',
           'reclone',
         ]),
-        _Field.text('File path (optional)'),
+        FormField.text('File path (optional)'),
       ],
       onSubmit: (f) async {
         final strategy = f[0].value;
@@ -1785,29 +1629,29 @@ class DashboardApp {
 
   void _openAiForm() {
     final d = _aiDesc;
-    _form = _Form(
+    _form = Form(
       title: 'AI config',
       hint: 'Space/←→ cycle · Enter submit · Esc cancel · blank key = keep',
       fields: [
-        _Field.choice('Provider', const [
+        FormField.choice('Provider', const [
           '(keep)',
           'anthropic',
           'openai',
           'gemini',
         ], value: d?.provider?.wireName),
-        _Field.text('Model', value: d?.model ?? ''),
-        _Field.text('Planner model', value: d?.plannerModel ?? ''),
-        _Field.text('Executor model', value: d?.executorModel ?? ''),
-        _Field.text('Explainer model', value: d?.explainerModel ?? ''),
-        _Field.secret('API key'),
-        _Field.choice('Mode', const [
+        FormField.text('Model', value: d?.model ?? ''),
+        FormField.text('Planner model', value: d?.plannerModel ?? ''),
+        FormField.text('Executor model', value: d?.executorModel ?? ''),
+        FormField.text('Explainer model', value: d?.explainerModel ?? ''),
+        FormField.secret('API key'),
+        FormField.choice('Mode', const [
           'standard',
           'plan',
           'auto',
         ], value: d?.mode.wireName),
-        _Field.text('Language', value: d?.language ?? ''),
-        _Field.text('Base URL', value: d?.baseUrl ?? ''),
-        _Field.text('Max steps', value: '${d?.maxSteps ?? ''}'),
+        FormField.text('Language', value: d?.language ?? ''),
+        FormField.text('Base URL', value: d?.baseUrl ?? ''),
+        FormField.text('Max steps', value: '${d?.maxSteps ?? ''}'),
       ],
       onSubmit: (f) async {
         // Empty / "default" / "off" / "none" clears a field back to its default;
@@ -1872,7 +1716,7 @@ class DashboardApp {
               : '  ✗ ${r.model}: ${r.error}',
       ];
       final anyFail = results.any((r) => !r.ok);
-      _pager = _Pager('AI test${anyFail ? ' — FAILED' : ' — OK'}', [
+      _pager = Pager('AI test${anyFail ? ' — FAILED' : ' — OK'}', [
         'Validated ${results.length} model(s):',
         '',
         ...lines,
@@ -2011,23 +1855,9 @@ class DashboardApp {
 
     _renderStatus(s, statusRect);
 
-    final form = _form;
-    if (form != null) _renderForm(s, full, form);
-
-    final confirm = _confirm;
-    if (confirm != null) {
-      InputDialog.render(
-        s,
-        full,
-        title: confirm.title,
-        value: '',
-        hint: confirm.hint,
-        borderStyle: Palette.dialogBg.copyWith(fg: _accent),
-      );
-    }
-
-    final pager = _pager;
-    if (pager != null) _renderPager(s, full, pager);
+    _form?.render(s, full, theme: _theme);
+    _confirm?.render(s, full, theme: _theme);
+    _pager?.render(s, full, theme: _theme);
 
     _terminal.present(s);
     _screen = s;
@@ -2096,98 +1926,6 @@ class DashboardApp {
       );
     }
     return body;
-  }
-
-  /// Renders a modal [_Form] centred over [full].
-  void _renderForm(ScreenBuffer s, Rect full, _Form form) {
-    final rows = form.fields.length + 4; // title + fields + submit + padding
-    final w = (full.width - 8).clamp(20, 74);
-    final h = rows.clamp(3, full.height);
-    final x = full.left + ((full.width - w) ~/ 2).clamp(0, full.width);
-    final y = full.top + ((full.height - h) ~/ 2).clamp(0, full.height);
-    s.fillRect(x, y, w, h, ' ', Palette.panelBg);
-    s.drawText(
-      x + 2,
-      y,
-      form.title,
-      Palette.panelBg.copyWith(fg: _accent, bold: true),
-      maxWidth: w - 4,
-    );
-    var fy = y + 2;
-    for (var i = 0; i < form.fields.length; i++) {
-      if (fy >= y + h - 1) break;
-      final f = form.fields[i];
-      final shown = switch (f.kind) {
-        _FieldKind.secret => '•' * f.value.length,
-        _FieldKind.toggle => f.isOn ? 'yes' : 'no',
-        _ => f.value,
-      };
-      fy = _fieldRow(
-        s,
-        x + 2,
-        fy,
-        w - 4,
-        f.label,
-        shown,
-        focused: form.focus == i,
-        caret: f.kind == _FieldKind.text || f.kind == _FieldKind.secret,
-      );
-    }
-    if (fy < y + h) {
-      final focused = form.focus == form.fields.length;
-      final style = focused
-          ? _barStyle.copyWith(bold: true)
-          : Palette.tabInactive;
-      s.fillRect(x + 2, fy, 12, 1, ' ', style);
-      s.drawText(x + 4, fy, 'Submit', style);
-      final hint = form.hint;
-      if (hint != null && fy + 15 < x + w) {
-        s.drawText(
-          x + 16,
-          fy,
-          hint,
-          Palette.panelBg.copyWith(fg: const Color.indexed(245)),
-          maxWidth: (x + w) - (x + 16) - 1,
-        );
-      }
-    }
-  }
-
-  /// Renders a full-screen [_Pager] over [full].
-  void _renderPager(ScreenBuffer s, Rect full, _Pager pager) {
-    s.fillRect(
-      full.left,
-      full.top,
-      full.width,
-      full.height,
-      ' ',
-      Palette.panelBg,
-    );
-    _bar(
-      s,
-      Rect(full.left, full.top, full.width, 1),
-      ' ${pager.title}',
-      _barStyle.copyWith(bold: true),
-    );
-    final listTop = full.top + 1;
-    final listH = (full.height - 2).clamp(0, full.height);
-    for (var i = 0; i < listH; i++) {
-      final idx = pager.scroll + i;
-      if (idx >= pager.lines.length) break;
-      s.drawText(
-        full.left + 1,
-        listTop + i,
-        pager.lines[idx],
-        Palette.panelBg.copyWith(fg: const Color.indexed(252)),
-        maxWidth: full.width - 2,
-      );
-    }
-    _bar(
-      s,
-      Rect(full.left, full.bottom - 1, full.width, 1),
-      ' ↑↓/PgUp/PgDn scroll · Esc/q close',
-      Palette.hintBar,
-    );
   }
 
   void _renderLogin(ScreenBuffer s, Rect area) {
@@ -2310,6 +2048,8 @@ class DashboardApp {
     }
   }
 
+  /// One login-screen `label: value` row: omnytui's [Form.fieldRow], in this
+  /// dashboard's theme.
   int _fieldRow(
     ScreenBuffer s,
     int x,
@@ -2319,17 +2059,17 @@ class DashboardApp {
     String value, {
     required bool focused,
     bool caret = false,
-  }) {
-    final labelStyle = Palette.editorBg.copyWith(fg: const Color.indexed(245));
-    final valueStyle = focused ? _rowSelected : _rowNormal;
-    s.drawText(x, y, '$label:', labelStyle, maxWidth: 14);
-    final vx = x + 15;
-    final vw = (w - 15).clamp(1, w);
-    s.fillRect(vx, y, vw, 1, ' ', valueStyle);
-    final shown = caret && focused ? '$value▏' : value;
-    s.drawText(vx + 1, y, shown, valueStyle, maxWidth: vw - 1);
-    return y + 1;
-  }
+  }) => Form.fieldRow(
+    s,
+    x,
+    y,
+    w,
+    label,
+    value,
+    focused: focused,
+    caret: caret,
+    theme: _theme,
+  );
 
   void _renderNodes(ScreenBuffer s, Rect area) {
     if (area.isEmpty) return;
@@ -2641,95 +2381,26 @@ class DashboardApp {
 
   /// Draws [rows] as a sectioned label/value list into [area], from [scroll]
   /// down, and returns [scroll] clamped to the content.
+  ///
+  /// The layout (wrapping, section spacing, scroll clamping) is omnytui's
+  /// [KeyValueView].
   int _renderInfoRows(
     ScreenBuffer s,
     Rect area,
     List<_InfoRow> rows,
     int scroll,
-  ) {
-    if (area.isEmpty) return scroll;
-    const labelW = 14;
-    final valueX = area.left + labelW + 4;
-    final valueW = (area.right - valueX - 1).clamp(1, area.width);
-    final labelStyle = Palette.editorBg.copyWith(fg: const Color.indexed(245));
-    final valueStyle = Palette.editorBg.copyWith(fg: const Color.indexed(252));
-
-    // Lay the rows out first (long values wrap onto continuation lines) so the
-    // scroll offset can be clamped to the real content height.
-    final lines = <_InfoRow>[];
-    for (final row in rows) {
-      if (row.heading) {
-        // A blank line before every section but the first.
-        if (lines.isNotEmpty) {
-          lines.add((heading: false, label: '', value: '', color: null));
-        }
-        lines.add(row);
-        continue;
-      }
-      final wrapped = _wrap(row.value, valueW);
-      for (var i = 0; i < wrapped.length; i++) {
-        lines.add((
-          heading: false,
-          label: i == 0 ? row.label : '',
-          value: wrapped[i],
-          color: row.color,
-        ));
-      }
-    }
-
-    final maxScroll = (lines.length - area.height).clamp(0, lines.length);
-    scroll = scroll.clamp(0, maxScroll);
-    for (var i = 0; i < area.height; i++) {
-      final idx = scroll + i;
-      if (idx >= lines.length) break;
-      final line = lines[idx];
-      final y = area.top + i;
-      if (line.heading) {
-        s.drawText(
-          area.left + 1,
-          y,
-          line.label,
-          _heading,
-          maxWidth: area.width - 2,
-        );
-        continue;
-      }
-      final color = line.color;
-      s.drawText(area.left + 3, y, line.label, labelStyle, maxWidth: labelW);
-      s.drawText(
-        valueX,
-        y,
-        line.value,
-        color == null ? valueStyle : valueStyle.copyWith(fg: color),
-        maxWidth: valueW,
-      );
-    }
-    return scroll;
-  }
-
-  /// Splits [text] into lines of at most [width] columns, breaking at the last
-  /// space that fits (or mid-word when a word is longer than [width]).
-  ///
-  /// Measures and cuts in runes, as [ScreenBuffer.drawText] paints one rune per
-  /// column, so text outside the BMP (emoji) neither wraps early nor splits a
-  /// surrogate pair.
-  static List<String> _wrap(String text, int width) {
-    var rest = text.runes.toList();
-    if (width <= 0 || rest.length <= width) return [text];
-    const space = 0x20;
-    final out = <String>[];
-    while (rest.length > width) {
-      var cut = rest.lastIndexOf(space, width);
-      if (cut <= 0) cut = width;
-      out.add(String.fromCharCodes(rest.sublist(0, cut)).trimRight());
-      rest = rest.sublist(cut);
-      while (rest.isNotEmpty && rest.first == space) {
-        rest = rest.sublist(1);
-      }
-    }
-    if (rest.isNotEmpty) out.add(String.fromCharCodes(rest));
-    return out;
-  }
+  ) => KeyValueView.render(
+    s,
+    area,
+    [
+      for (final row in rows)
+        row.heading
+            ? KeyValueRow.heading(row.label)
+            : KeyValueRow(row.label, row.value, color: row.color),
+    ],
+    scroll: scroll,
+    theme: _theme,
+  );
 
   // ---- Tunnels / Drive / AI rendering --------------------------------------
 
@@ -3045,6 +2716,10 @@ class DashboardApp {
   // A monochrome (blue-free) dashboard theme. Kept local to the dashboard so the
   // shared IDE [Palette] (used by `:ide`) is unaffected. Semantic colours —
   // online-green, success-green, error-red — are intentionally left in place.
+
+  /// The omnytui theme for the shared widgets (forms, pagers, confirmations,
+  /// info rows). Its defaults are exactly this dashboard's colours below.
+  static const _theme = TuiTheme.monochrome;
 
   /// Primary accent: titles, the last-interacted marker, hint keys, focus.
   static const _accent = Color.indexed(253);

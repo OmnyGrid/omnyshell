@@ -32,8 +32,7 @@ import 'package:omnyshell/src/application/client/tunnel_http_options.dart';
 import 'package:omnyshell/src/application/update/installation.dart';
 import 'package:omnyshell/src/application/update/latest_version.dart';
 import 'package:omnyshell/src/application/update/service_targets.dart';
-import 'package:omnyshell/src/application/client/ide/tui/terminal.dart'
-    show Terminal;
+import 'package:omnytui/omnytui_io.dart' show Terminal;
 import 'package:omnyshell/src/domain/entities/platform_info_io.dart';
 import 'package:omnyshell/src/infrastructure/auth/node_git_credentials.dart';
 import 'package:omnyshell/src/infrastructure/identity/certificate_names.dart';

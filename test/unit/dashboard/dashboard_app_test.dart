@@ -14,10 +14,8 @@ import 'package:omnyshell/src/application/client/drive/drive_manager.dart'
     show SyncOutcome, DriveChanges, FileDiff, FileResolveOutcome;
 import 'package:omnyshell/src/application/client/drive/mount_store.dart'
     show MountRecord;
-import 'package:omnyshell/src/application/client/ide/tui/screen_buffer.dart';
-import 'package:omnyshell/src/application/client/ide/tui/style.dart';
-import 'package:omnyshell/src/application/client/ide/tui/key_decoder.dart';
-import 'package:omnyshell/src/application/client/ide/tui/terminal_driver.dart';
+import 'package:omnytui/omnytui.dart'
+    show Color, KeyDecoder, ScreenBuffer, TerminalDriver;
 import 'package:omnyshell/src/protocol/control_message.dart'
     show DriveCredentialEntry;
 import 'package:omnyshell/src/domain/auth/principal.dart';

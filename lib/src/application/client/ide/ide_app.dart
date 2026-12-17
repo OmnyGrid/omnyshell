@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:command_shield/command_shield.dart';
+import 'package:omnytui/omnytui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../version.dart';
@@ -19,18 +20,10 @@ import 'syntax/highlighter_registry.dart';
 import 'terminal/command_runner.dart';
 import 'terminal/terminal_panel.dart';
 import 'workspace/workspace.dart';
-import 'tui/geometry.dart';
-import 'tui/key.dart';
-import 'tui/key_decoder.dart';
-import 'tui/screen_buffer.dart';
-import 'tui/style.dart';
-import 'tui/terminal_driver.dart';
 import 'widgets/agent_view.dart';
 import 'widgets/editor_view.dart';
 import 'widgets/file_tree_view.dart';
 import 'widgets/hint_bar.dart';
-import 'widgets/input_dialog.dart';
-import 'widgets/palette.dart';
 import 'widgets/status_bar.dart';
 import 'widgets/tab_bar.dart';
 import 'widgets/terminal_view.dart';

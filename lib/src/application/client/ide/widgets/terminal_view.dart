@@ -1,7 +1,6 @@
+import 'package:omnytui/omnytui.dart' show Palette, Rect, ScreenBuffer;
+
 import '../terminal/terminal_panel.dart';
-import '../tui/geometry.dart';
-import '../tui/screen_buffer.dart';
-import 'palette.dart';
 
 /// Renders the integrated terminal panel into [rect]: a title bar (with the
 /// working directory), a scrollback output area, and the input line at the

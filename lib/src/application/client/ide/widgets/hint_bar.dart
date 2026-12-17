@@ -1,6 +1,4 @@
-import '../tui/geometry.dart';
-import '../tui/screen_buffer.dart';
-import 'palette.dart';
+import 'package:omnytui/omnytui.dart' show Palette, Rect, ScreenBuffer;
 
 /// Paints the persistent shortcut strip just above the status bar, e.g.
 ///

@@ -1,5 +1,6 @@
+import 'package:omnytui/omnytui.dart' show KeyEvent, KeyType;
+
 import '../model/scrollback_offset.dart';
-import '../tui/key.dart';
 import 'agent_backend.dart';
 
 /// State and behaviour of the IDE's AI agent panel: a conversation scrollback
