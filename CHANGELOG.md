@@ -14,6 +14,8 @@
     (it used to leave half of it).
   - On a short terminal a form scrolls to keep the focused field in view
     (fields that did not fit used to be hidden).
+- **`:ide`:** when the open-file tabs scroll sideways, a partly hidden tab no
+  longer draws over the file tree.
 
 ## 1.70.0
 
