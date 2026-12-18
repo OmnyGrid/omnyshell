@@ -5,7 +5,7 @@ import 'package:omnyshell/src/application/client/ide/syntax/json_highlighter.dar
 import 'package:omnyshell/src/application/client/ide/syntax/markdown_highlighter.dart';
 import 'package:omnyshell/src/application/client/ide/syntax/plain_highlighter.dart';
 import 'package:omnyshell/src/application/client/ide/syntax/yaml_highlighter.dart';
-import 'package:omnyshell/src/application/client/ide/tui/style.dart';
+import 'package:omnytui/omnytui.dart' show Color, Style;
 import 'package:test/test.dart';
 
 // A theme that maps every token type to a distinct style, so a run's style

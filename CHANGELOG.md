@@ -1,3 +1,22 @@
+## 1.70.1
+
+### Changed
+
+- **The terminal UI moved into its own package,
+  [omnytui](https://pub.dev/packages/omnytui).** The screen buffer, styles,
+  key decoder and terminal drivers behind `:ide` and `omnyshell dashboard`
+  now come from `package:omnytui`, as do the dashboard's forms, pager,
+  confirmation dialog and info lists. `omnyshell_client_web.dart` still
+  exports the same terminal types. Small visible changes in the dashboard:
+  - Esc answers "no" to a confirmation, as `n` does.
+  - In a form, Home and End jump to the first field and to Submit.
+  - Backspace removes a whole character, so an emoji goes in one press
+    (it used to leave half of it).
+  - On a short terminal a form scrolls to keep the focused field in view
+    (fields that did not fit used to be hidden).
+- **`:ide`:** when the open-file tabs scroll sideways, a partly hidden tab no
+  longer draws over the file tree.
+
 ## 1.70.0
 
 ### Fixed

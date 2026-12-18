@@ -4,8 +4,7 @@ library;
 import 'dart:io';
 
 import 'package:omnyshell/omnyshell_client.dart';
-import 'package:omnyshell/src/application/client/ide/tui/screen_buffer.dart';
-import 'package:omnyshell/src/application/client/ide/tui/terminal_driver.dart';
+import 'package:omnytui/omnytui.dart' show ScreenBuffer, TerminalDriver;
 import 'package:omnyshell/src/application/client/ide/workspace/remote_workspace.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';

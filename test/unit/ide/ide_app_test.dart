@@ -5,9 +5,8 @@ import 'package:omnyshell/src/application/ai/providers/ai_provider.dart';
 import 'package:omnyshell/src/application/client/ide/agent/agent_backend.dart';
 import 'package:omnyshell/src/application/client/ide/ide_app.dart';
 import 'package:omnyshell/src/application/client/ide/terminal/command_runner.dart';
-import 'package:omnyshell/src/application/client/ide/tui/key_decoder.dart';
-import 'package:omnyshell/src/application/client/ide/tui/screen_buffer.dart';
-import 'package:omnyshell/src/application/client/ide/tui/terminal_driver.dart';
+import 'package:omnytui/omnytui.dart'
+    show KeyDecoder, ScreenBuffer, TerminalDriver;
 import 'package:omnyshell/src/application/client/ide/workspace/local_workspace.dart';
 import 'package:omnyshell/src/application/client/ide/workspace/workspace.dart';
 import 'package:omnyshell/src/version.dart';

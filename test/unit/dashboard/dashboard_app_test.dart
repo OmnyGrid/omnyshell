@@ -14,10 +14,8 @@ import 'package:omnyshell/src/application/client/drive/drive_manager.dart'
     show SyncOutcome, DriveChanges, FileDiff, FileResolveOutcome;
 import 'package:omnyshell/src/application/client/drive/mount_store.dart'
     show MountRecord;
-import 'package:omnyshell/src/application/client/ide/tui/screen_buffer.dart';
-import 'package:omnyshell/src/application/client/ide/tui/style.dart';
-import 'package:omnyshell/src/application/client/ide/tui/key_decoder.dart';
-import 'package:omnyshell/src/application/client/ide/tui/terminal_driver.dart';
+import 'package:omnytui/omnytui.dart'
+    show Color, KeyDecoder, ScreenBuffer, TerminalDriver;
 import 'package:omnyshell/src/protocol/control_message.dart'
     show DriveCredentialEntry;
 import 'package:omnyshell/src/domain/auth/principal.dart';
@@ -107,9 +105,16 @@ class FakeDashboardBackend implements DashboardBackend {
   @override
   Future<AuthSnapshot> authSnapshot() async => auth;
 
+  /// When set, [connect] and [login] throw it (a refused login).
+  Object? loginError;
+
+  /// The request the last [login] call received.
+  LoginRequest? lastLogin;
+
   @override
   Future<Principal?> connect(String hubUrl) async {
     calls.add('connect:$hubUrl');
+    if (loginError case final e?) throw e;
     _hub = hubUrl;
     _principal = Principal(id: PrincipalId('alice'), displayName: 'alice');
     return _principal;
@@ -118,6 +123,8 @@ class FakeDashboardBackend implements DashboardBackend {
   @override
   Future<Principal?> login(LoginRequest req) async {
     calls.add('login:${req.hub}:${req.principal}:${req.method.name}');
+    lastLogin = req;
+    if (loginError case final e?) throw e;
     _hub = req.hub;
     _principal = Principal(
       id: PrincipalId(req.principal),
@@ -275,7 +282,8 @@ class FakeDashboardBackend implements DashboardBackend {
     DriveSyncDirection direction = DriveSyncDirection.auto,
   }) async {
     calls.add('syncMount:$mountId:${direction.name}');
-    return SyncOutcome(record: mountRecord(mountId));
+    return syncResult?.call(mountId) ??
+        SyncOutcome(record: mountRecord(mountId));
   }
 
   @override
@@ -287,9 +295,17 @@ class FakeDashboardBackend implements DashboardBackend {
     return changes;
   }
 
+  /// When set, builds what [syncMount] returns; else an up-to-date outcome.
+  SyncOutcome Function(String mountId)? syncResult;
+
+  /// When true, [diffFile] and [resolveMount] throw, to exercise the error
+  /// paths of the drive-detail Diff and Resolve forms.
+  bool failMountForms = false;
+
   @override
   Future<FileDiff> diffFile(String mountId, String path) async {
     calls.add('diffFile:$mountId:$path');
+    if (failMountForms) throw StateError('diff exploded');
     return FileDiff(path: path);
   }
 
@@ -299,6 +315,7 @@ class FakeDashboardBackend implements DashboardBackend {
     required String strategy,
   }) async {
     calls.add('resolveMount:$mountId:$strategy');
+    if (failMountForms) throw StateError('resolve exploded');
     return SyncOutcome(record: mountRecord(mountId));
   }
 
@@ -548,8 +565,14 @@ AiConfigDescription aiDesc({
 const enter = [13];
 const ctrlQ = [17];
 const tab = [9];
+const up = [27, 91, 65];
 const down = [27, 91, 66];
+const right = [27, 91, 67];
 const left = [27, 91, 68];
+const backTab = [27, 91, 90];
+const pageUp = [27, 91, 53, 126];
+const pageDown = [27, 91, 54, 126];
+const backspace = [127];
 const home = [27, 91, 72];
 const end = [27, 91, 70];
 
@@ -1799,6 +1822,10 @@ void main() {
     term.send('u'.codeUnits); // unmount
     await pump();
     expect(frameText(term.lastFrame), contains('Unmount?'));
+    term.send('z'.codeUnits); // not an answer: the dialog stays open
+    await pump();
+    expect(frameText(term.lastFrame), contains('Unmount?'));
+    expect(backend.calls, isNot(contains(startsWith('unmount:'))));
     term.send(enter); // confirm
     await pump();
 
@@ -1806,6 +1833,443 @@ void main() {
 
     term.send(ctrlQ);
     await running;
+  });
+
+  group('new-login form', () {
+    test('checks required fields, edits, toggles and logs in', () async {
+      final term = FakeTerminal();
+      final backend = FakeDashboardBackend(nodes: [node('web-01')]);
+      final running = _app(term, backend).run();
+      await pump();
+      // No saved logins: the hub is prefilled, so focus starts on Principal.
+      expect(frameText(term.lastFrame), contains('wss://127.0.0.1:8443'));
+
+      Future<void> send(List<int> bytes, [int times = 1]) async {
+        for (var i = 0; i < times; i++) {
+          term.send(bytes);
+          await pump();
+        }
+      }
+
+      // Principal -> Enter advances; Tab / Down walk on to Connect.
+      await send(enter); // -> method
+      await send(tab); // -> secret
+      await send(down, 2); // -> insecure -> Connect
+      await send(enter);
+      expect(
+        frameText(term.lastFrame),
+        contains('Hub and principal are required.'),
+      );
+
+      // Shift-Tab / Up walk back to Principal; type with one correction.
+      await send(backTab); // -> insecure
+      await send(up, 3); // -> secret -> method -> principal
+      await send('bobx'.codeUnits);
+      await send(backspace);
+
+      // Replace the prefilled hub with a bare host:port; more Backspaces
+      // than characters leave it empty rather than failing.
+      await send(up); // -> hub
+      await send(backspace, 25);
+      await send('hub.example.com:9000'.codeUnits);
+
+      // Method: → picks public key, Enter flips back, Space flips again.
+      await send(down, 2); // -> method
+      await send(right);
+      await send(enter);
+      await send(' '.codeUnits);
+      expect(frameText(term.lastFrame), contains('public'));
+
+      // A public-key login with no key path is refused.
+      await send(down, 3); // -> secret -> insecure -> Connect
+      await send(enter);
+      expect(
+        frameText(term.lastFrame),
+        contains('A key-file path is required.'),
+      );
+
+      // Back to token, with a corrected secret.
+      await send(up, 3); // -> method
+      await send(left);
+      await send(down); // -> secret
+      await send('tok1x'.codeUnits);
+      await send(backspace);
+      await send(down); // -> insecure
+      await send(' '.codeUnits); // on
+      await send(enter); // off
+      await send(left); // on
+      await send(down); // -> Connect
+      await send(enter);
+
+      expect(
+        backend.calls,
+        contains('login:wss://hub.example.com:9000:bob:token'),
+      );
+      final req = backend.lastLogin!;
+      expect(req.secret, 'tok1');
+      expect(req.insecure, isTrue);
+      expect(frameText(term.lastFrame), contains('web-01'));
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('a refused token login stays on the form', () async {
+      final term = FakeTerminal();
+      final backend = FakeDashboardBackend()
+        ..loginError = StateError('bad token');
+      final running = _app(term, backend).run();
+      await pump();
+
+      term.send('bob'.codeUnits);
+      await pump();
+      for (final k in [down, down]) {
+        term.send(k); // -> method -> secret
+        await pump();
+      }
+      term.send('nope'.codeUnits);
+      await pump();
+      for (final k in [down, down, enter]) {
+        term.send(k); // -> insecure -> Connect, submit
+        await pump();
+      }
+
+      expect(backend.calls, contains('login:wss://127.0.0.1:8443:bob:token'));
+      final text = frameText(term.lastFrame);
+      expect(text, contains('Login failed'));
+      expect(text, contains('bad token'));
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('a refused saved login reports the error', () async {
+      final term = FakeTerminal();
+      final backend = FakeDashboardBackend(
+        auth: const AuthSnapshot(
+          logins: [
+            SavedLogin(
+              hubUrl: 'wss://hub:8443',
+              principal: 'alice',
+              method: 'token',
+              isDefault: true,
+            ),
+          ],
+        ),
+      )..loginError = StateError('expired');
+      final running = _app(term, backend).run();
+      await pump();
+
+      // A char on a saved-login row types nothing; Enter reconnects.
+      term.send('z'.codeUnits);
+      await pump();
+      term.send(enter);
+      await pump();
+
+      expect(backend.calls, contains('connect:wss://hub:8443'));
+      expect(frameText(term.lastFrame), contains('Login failed'));
+
+      term.send(ctrlQ);
+      await running;
+    });
+  });
+
+  test('drive list: navigation, remount, refresh and detail sync', () async {
+    final term = FakeTerminal();
+    final backend = connectedBackend()
+      ..mounts = [mountRecord('m-a'), mountRecord('m-b'), mountRecord('m-c')]
+      ..syncResult = (id) => SyncOutcome(
+        record: mountRecord(id),
+        merged: true,
+        pushedPaths: const ['a.txt', 'b.txt'],
+        pulledPaths: const ['c.txt'],
+      );
+    final running = _app(term, backend).run();
+    await pump();
+    term.send(enter); // connect
+    await pump();
+    term.send('3'.codeUnits); // drive tab
+    await pump();
+
+    // Each move ends with R, so the remounted id shows where the cursor is.
+    final moves = <List<int>, String>{
+      end: 'm-c',
+      up: 'm-b',
+      home: 'm-a',
+      pageDown: 'm-c',
+      pageUp: 'm-a',
+      down: 'm-b',
+    };
+    for (final MapEntry(key: key, value: id) in moves.entries) {
+      backend.calls.clear();
+      term.send(key);
+      await pump();
+      term.send('R'.codeUnits);
+      await pump();
+      expect(backend.calls, contains('remount:$id'), reason: 'after $key');
+      expect(frameText(term.lastFrame), contains('Remounted $id.'));
+    }
+
+    backend.calls.clear();
+    term.send('r'.codeUnits); // refresh
+    await pump();
+    expect(backend.calls, contains('listMounts'));
+
+    term.send(right); // open m-b
+    await pump();
+    expect(frameText(term.lastFrame), contains('Mount m-b'));
+
+    backend.calls.clear();
+    term.send('s'.codeUnits); // sync from the detail
+    await pump();
+    expect(backend.calls, containsAllInOrder(['syncMount:m-b:auto']));
+    expect(backend.calls, contains('mountConflicts:m-b'));
+    expect(frameText(term.lastFrame), contains('Merged: pushed 2, pulled 1'));
+
+    term.send('w'.codeUnits); // watch (returns at once in the fake)
+    await pump();
+    expect(backend.calls, contains('watchMount:m-b'));
+    expect(frameText(term.lastFrame), contains('Stopped watching m-b.'));
+
+    backend.calls.clear();
+    term.send('r'.codeUnits); // refresh the detail
+    await pump();
+    expect(backend.calls, contains('mountConflicts:m-b'));
+
+    await pressEscape(term); // back to the list
+    expect(frameText(term.lastFrame), isNot(contains('Mount m-b')));
+
+    term.send(ctrlQ);
+    await running;
+  });
+
+  test('tunnels list: navigation, open form and refresh', () async {
+    final term = FakeTerminal();
+    final backend = connectedBackend()
+      ..tunnels = [tunnelInfo('t1'), tunnelInfo('t2'), tunnelInfo('t3')];
+    final running = _app(term, backend).run();
+    await pump();
+    term.send(enter); // connect
+    await pump();
+    term.send('2'.codeUnits); // tunnels tab
+    await pump();
+
+    // Each move ends with a confirmed close (the fake keeps the tunnel), so
+    // the closed id is the selected one.
+    final moves = <List<int>, String>{
+      end: 't3',
+      up: 't2',
+      home: 't1',
+      pageDown: 't3',
+      pageUp: 't1',
+      down: 't2',
+    };
+    for (final MapEntry(key: key, value: id) in moves.entries) {
+      backend.calls.clear();
+      term.send(key);
+      await pump();
+      term.send('k'.codeUnits);
+      await pump();
+      expect(frameText(term.lastFrame), contains('Close tunnel?'));
+      term.send(enter);
+      await pump();
+      expect(
+        backend.calls,
+        contains(startsWith('closeTunnel:$id')),
+        reason: 'after $key',
+      );
+    }
+
+    backend.calls.clear();
+    term.send('r'.codeUnits);
+    await pump();
+    expect(backend.calls, contains('listTunnels'));
+
+    for (final open in [enter, 'o'.codeUnits]) {
+      term.send(open);
+      await pump();
+      expect(frameText(term.lastFrame), contains('Open tunnel'));
+      await pressEscape(term);
+    }
+
+    term.send(ctrlQ);
+    await running;
+  });
+
+  group('drive detail forms', () {
+    /// Connects, opens the Drive tab and the detail of mount `web-01-app`.
+    Future<(FakeTerminal, FakeDashboardBackend, Future<void>)>
+    openDetail() async {
+      final term = FakeTerminal();
+      final backend = connectedBackend()..mounts = [mountRecord('web-01-app')];
+      final running = _app(term, backend).run();
+      await pump();
+      term.send(enter); // connect
+      await pump();
+      term.send('3'.codeUnits); // drive tab
+      await pump();
+      term.send(enter); // open detail
+      await pump();
+      expect(frameText(term.lastFrame), contains('Mount web-01-app'));
+      return (term, backend, running);
+    }
+
+    test('D asks for a path, then shows the diff in a pager', () async {
+      final (term, backend, running) = await openDetail();
+
+      term.send('D'.codeUnits);
+      await pump();
+      expect(frameText(term.lastFrame), contains('Diff file'));
+
+      // An empty path is refused and the form stays open.
+      term.send(enter); // -> submit row
+      await pump();
+      term.send(enter); // submit
+      await pump();
+      var text = frameText(term.lastFrame);
+      expect(text, contains('A file path is required.'));
+      expect(text, contains('Diff file'));
+      expect(backend.calls, isNot(contains(startsWith('diffFile:'))));
+
+      term.send(up); // back to the path field
+      await pump();
+      term.send('lib/a.dart'.codeUnits);
+      await pump();
+      term.send(enter); // -> submit row
+      await pump();
+      term.send(enter); // submit
+      await pump();
+
+      expect(backend.calls, contains('diffFile:web-01-app:lib/a.dart'));
+      text = frameText(term.lastFrame);
+      expect(text, contains('diff · web-01-app · lib/a.dart'));
+
+      term.send('q'.codeUnits); // close the pager
+      await pump();
+      expect(frameText(term.lastFrame), contains('Mount web-01-app'));
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('a failing diff reports the error and opens no pager', () async {
+      final (term, backend, running) = await openDetail();
+      backend.failMountForms = true;
+
+      term.send('D'.codeUnits);
+      await pump();
+      term.send('lib/a.dart'.codeUnits);
+      await pump();
+      term.send(enter);
+      await pump();
+      term.send(enter);
+      await pump();
+
+      final text = frameText(term.lastFrame);
+      expect(text, contains('Diff failed'));
+      expect(text, contains('diff exploded'));
+      expect(text, isNot(contains('diff · web-01-app')));
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('x resolves the whole mount with the chosen strategy', () async {
+      final (term, backend, running) = await openDetail();
+
+      term.send('x'.codeUnits);
+      await pump();
+      expect(frameText(term.lastFrame), contains('Resolve conflict'));
+      term.send(enter); // strategy (accept-local) -> path
+      await pump();
+      term.send(enter); // path (empty) -> submit row
+      await pump();
+      term.send(enter); // submit
+      await pump();
+
+      expect(backend.calls, contains('resolveMount:web-01-app:accept-local'));
+      expect(frameText(term.lastFrame), contains('Resolved (accept-local).'));
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('x with a path resolves only that file', () async {
+      final (term, backend, running) = await openDetail();
+
+      term.send('x'.codeUnits);
+      await pump();
+      term.send(' '.codeUnits); // cycle to accept-origin
+      await pump();
+      term.send(enter); // -> path
+      await pump();
+      term.send('lib/a.dart'.codeUnits);
+      await pump();
+      term.send(enter); // -> submit row
+      await pump();
+      term.send(enter); // submit
+      await pump();
+
+      expect(
+        backend.calls,
+        contains('resolveFile:web-01-app:lib/a.dart:accept-origin'),
+      );
+      expect(
+        frameText(term.lastFrame),
+        contains('Resolved lib/a.dart (accept-origin). Mount is in sync.'),
+      );
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('reclone cannot target a single file', () async {
+      final (term, backend, running) = await openDetail();
+
+      term.send('x'.codeUnits);
+      await pump();
+      term.send('  '.codeUnits); // cycle to reclone
+      await pump();
+      term.send(enter); // -> path
+      await pump();
+      term.send('lib/a.dart'.codeUnits);
+      await pump();
+      term.send(enter); // -> submit row
+      await pump();
+      term.send(enter); // submit
+      await pump();
+
+      final text = frameText(term.lastFrame);
+      expect(text, contains('reclone cannot target a single file.'));
+      expect(text, contains('Resolve conflict'));
+      expect(backend.calls, isNot(contains(startsWith('resolve'))));
+
+      await pressEscape(term); // cancel the still-open form
+      expect(frameText(term.lastFrame), isNot(contains('Resolve conflict')));
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('a failing resolve reports the error', () async {
+      final (term, backend, running) = await openDetail();
+      backend.failMountForms = true;
+
+      term.send('x'.codeUnits);
+      await pump();
+      term.send(enter);
+      await pump();
+      term.send(enter);
+      await pump();
+      term.send(enter);
+      await pump();
+
+      final text = frameText(term.lastFrame);
+      expect(text, contains('Resolve failed'));
+      expect(text, contains('resolve exploded'));
+
+      term.send(ctrlQ);
+      await running;
+    });
   });
 
   test('ai tab renders config, test shows a report, edit saves', () async {

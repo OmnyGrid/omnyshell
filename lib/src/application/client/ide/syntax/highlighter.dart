@@ -1,4 +1,4 @@
-import '../tui/style.dart';
+import 'package:omnytui/omnytui.dart' show Color, Style;
 
 /// A semantic token category. The [TokenTheme] maps each category to a concrete
 /// [Style], so the colour scheme is defined in one place and every language

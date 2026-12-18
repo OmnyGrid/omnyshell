@@ -1,10 +1,8 @@
+import 'package:omnytui/omnytui.dart' show Color, Palette, Rect, ScreenBuffer;
+
 import '../model/editor_tab.dart';
 import '../git/git_status.dart';
 import '../syntax/highlighter.dart';
-import '../tui/geometry.dart';
-import '../tui/screen_buffer.dart';
-import '../tui/style.dart';
-import 'palette.dart';
 
 /// Paints an [EditorTab]'s text into the editor [rect]: a git-change gutter, a
 /// right-aligned line-number column, and the syntax-highlighted source with

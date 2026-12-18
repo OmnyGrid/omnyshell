@@ -1,4 +1,4 @@
-import '../tui/key.dart';
+import 'package:omnytui/omnytui.dart' show KeyEvent, KeyType;
 
 /// The scroll position of a bottom-anchored output pane (the IDE's terminal
 /// and AI agent panels): how many lines the view is scrolled up from the

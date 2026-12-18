@@ -92,12 +92,20 @@ export 'src/application/client/ide/workspace/remote_command_runner.dart';
 export 'src/application/client/ide/terminal/command_runner.dart';
 // The ANSI terminal-driver base (frame diffing + alt-screen/SGR/cursor); a web
 // app extends it and supplies the byte sink, size, input and resize streams.
-export 'src/application/client/ide/tui/ansi_terminal_driver.dart';
-export 'src/application/client/ide/tui/terminal_driver.dart';
-export 'src/application/client/ide/tui/screen_buffer.dart';
-export 'src/application/client/ide/tui/key.dart';
-export 'src/application/client/ide/tui/key_decoder.dart';
-export 'src/application/client/ide/tui/style.dart';
+// They live in package:omnytui; re-exported here so web apps keep importing
+// them from this library.
+export 'package:omnytui/omnytui.dart'
+    show
+        AnsiTerminalDriver,
+        TerminalDriver,
+        Cell,
+        ScreenBuffer,
+        KeyType,
+        KeyEvent,
+        LoneEscapeTimer,
+        KeyDecoder,
+        Color,
+        Style;
 
 // Credentials (token + Ed25519; both pure crypto, browser-safe).
 export 'src/infrastructure/auth/credential_provider.dart';

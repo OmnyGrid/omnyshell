@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:command_shield/command_shield.dart'
     show Analyzer, CommandShield, KnowledgeRiskDetector, SecurityAnalyzer;
 import 'package:http/http.dart' as http;
+import 'package:omnytui/omnytui.dart' show TerminalDriver;
+import 'package:omnytui/omnytui_io.dart' show Terminal;
 import 'package:path/path.dart' as p;
 
 import '../../domain/backend/shell_family.dart';
@@ -11,8 +13,6 @@ import '../ai/ai_config_io.dart';
 import '../ai/providers/provider_factory.dart';
 import 'ide/ide_app.dart';
 import 'ide/ide_command_support.dart';
-import 'ide/tui/terminal.dart' show Terminal;
-import 'ide/tui/terminal_driver.dart';
 import 'ide/workspace/local_workspace.dart';
 import 'ide/workspace/remote_workspace.dart';
 import 'ide/workspace/workspace.dart';
