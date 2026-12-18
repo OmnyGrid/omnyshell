@@ -2,6 +2,9 @@
 // and services installed from a config file. Each test runs the CLI in its
 // own OmnyShell home, so the developer's ~/.omnyshell is never read.
 @TestOn('!windows')
+// Each test runs several `dart run` processes, seconds each on a busy CI
+// runner: well past the default 30 s.
+@Timeout(Duration(minutes: 4))
 library;
 
 import 'dart:async';
