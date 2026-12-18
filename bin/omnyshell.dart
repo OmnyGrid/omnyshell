@@ -3700,10 +3700,13 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
           '--apply switches the installed service: give no start flags',
         );
       }
-      final roleFlags = {
-        for (final key in serverConfigKeys(role)) key.flag,
-        'profile-sync',
-      };
+      if (given.contains('profile-sync')) {
+        throw _CliError(
+          '--profile-sync is the default (profile_sync: true); it is not '
+          'written to the file',
+        );
+      }
+      final roleFlags = {for (final key in serverConfigKeys(role)) key.flag};
       for (final option in given) {
         if (!roleFlags.contains(option)) {
           throw _CliError('--$option is not a ${role.name} option');
@@ -3728,14 +3731,25 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
     }
 
     // Where: --config, else the default file of the service's own home (or
-    // yours).
+    // yours). For a service, this shell's $OMNYSHELL_<ROLE>_CONFIG is not
+    // the service's, so it is not followed.
+    final fromService = given.isEmpty;
     final found = lookupServerConfig(
       role,
       explicit: (args['config'] as String?)?.trim(),
+      environment: fromService
+          ? (Map.of(Platform.environment)..remove(role.environmentVariable))
+          : null,
       home: service?.descriptor.environment['OMNYSHELL_HOME'],
     );
     final path = found.path ?? found.steps.last.path!;
     final dir = p.dirname(path);
+    // The file `config check` finds with no --config, to know when the
+    // hints must name the file.
+    final callerDefault = lookupServerConfig(role).steps.last.path;
+    final configFlag = path == callerDefault
+        ? ''
+        : ' --config ${_shellQuote(path)}';
 
     final values = <String, Object>{};
     for (final key in serverConfigKeys(role)) {
@@ -3753,11 +3767,27 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
       }
     }
 
+    // Labels as the node applies them: the last value of a repeated key
+    // wins, and one without `=` is ignored (said here, not silently).
+    if (values['label'] case final List<String> labels) {
+      final byKey = <String, String>{};
+      for (final label in labels) {
+        final i = label.indexOf('=');
+        if (i <= 0) {
+          stderr.writeln('note: label "$label" has no key=value; left out');
+          continue;
+        }
+        byKey[label.substring(0, i)] = label.substring(i + 1);
+      }
+      values['label'] = [for (final e in byKey.entries) '${e.key}=${e.value}'];
+    }
+
     // Tokens: into private files beside the config, unless inline.
     final inline = args['inline-tokens'] as bool;
     final dryRun = args['dry-run'] as bool;
     final force = args['force'] as bool;
     final tokenFiles = <String, String>{}; // path → token
+    // Lowercased: on macOS and Windows `Alice.token` is `alice.token`.
     final usedNames = <String>{};
     ServerTokenRef refFor(String token, String baseName) {
       if (inline) {
@@ -3765,11 +3795,11 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
       }
       final safe = baseName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
       var name = safe;
-      // Two grants for one principal get admin.token, admin_2.token, …
-      for (var n = 2; usedNames.contains(name); n++) {
+      // Two grants for one principal get hub-admin.token, hub-admin_2.token…
+      for (var n = 2; usedNames.contains(name.toLowerCase()); n++) {
         name = '${safe}_$n';
       }
-      usedNames.add(name);
+      usedNames.add(name.toLowerCase());
       final file = p.join(dir, '$name.token');
       tokenFiles[file] = token;
       // Relative to the config, which the loader resolves against.
@@ -3783,13 +3813,22 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
         (
           principal: grant.principal,
           roles: grant.roles,
-          token: refFor(grant.token, grant.principal),
+          // `hub-`, so a principal named "node" never takes the node's
+          // node.token in the same directory.
+          token: refFor(grant.token, 'hub-${grant.principal}'),
         ),
     ];
     final nodeTokenValue = source['token'] as String?;
     final nodeToken = nodeTokenValue == null || nodeTokenValue.isEmpty
         ? null
         : refFor(nodeTokenValue, 'node');
+    // A node logs in with its token when it has both (the key is unused),
+    // and a file takes only one: keep the one it uses.
+    if (nodeToken != null && values.remove('key') != null) {
+      stderr.writeln(
+        'note: the node logs in with its token; its unused --key is left out',
+      );
+    }
 
     final text = renderServerConfig(
       role,
@@ -3800,8 +3839,7 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
         'omnyshell ${role.name} configuration, generated from $origin',
         'by `omnyshell config generate` $omnyShellVersion. Flags given to',
         '`${role.name} start` override it. Check it with:',
-        '  omnyshell config check ${role.name}'
-            '${found.source == '--config' ? ' --config $path' : ''}',
+        '  omnyshell config check ${role.name}$configFlag',
       ],
     );
     // Never write a file that would not parse.
@@ -3825,33 +3863,70 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
     if (target.existsSync() && !force) {
       throw _CliError('$path already exists (use --force to replace it)');
     }
+    // What each token file held before (null: it did not exist), to back
+    // it up when replaced and to put it back if a later step fails.
+    final previous = <String, String?>{};
     for (final MapEntry(key: file, value: token) in tokenFiles.entries) {
       final existing = File(file);
-      if (existing.existsSync() &&
-          existing.readAsStringSync().trim() != token &&
-          !force) {
+      try {
+        previous[file] = existing.existsSync()
+            ? existing.readAsStringSync()
+            : null;
+      } on FileSystemException catch (e) {
+        throw _CliError('cannot read $file (${e.osError?.message ?? e})');
+      }
+      final held = previous[file]?.trim();
+      if (held != null && held != token && !force) {
         throw _CliError(
           '$file holds another token (use --force to replace it)',
         );
       }
     }
+    final notes = <String>[];
     try {
       if (target.existsSync()) {
         writePrivateFile('$path.bak', target.readAsStringSync());
       }
       for (final MapEntry(key: file, value: token) in tokenFiles.entries) {
+        final held = previous[file];
+        if (held != null && held.trim() != token) {
+          // A token that may be in use is never lost.
+          writePrivateFile('$file.bak', held);
+          notes.add('The previous token of $file is in $file.bak.');
+        }
         writePrivateFile(file, '$token\n');
       }
       writePrivateFile(path, text);
       // Read back as `<role> start --config` will, tokens included.
       loadServerConfig(role, path);
-    } on ServerConfigException catch (e) {
-      throw _CliError(e.message);
+    } on Object catch (e) {
+      // Put the token files back as they were; the old config stays in
+      // its .bak.
+      for (final MapEntry(key: file, value: held) in previous.entries) {
+        try {
+          if (held == null) {
+            final created = File(file);
+            if (created.existsSync()) created.deleteSync();
+          } else {
+            writePrivateFile(file, held);
+          }
+        } on Object {
+          // Best effort: the error below is the one to report.
+        }
+      }
+      if (e is ServerConfigException) throw _CliError(e.message);
+      if (e is FileSystemException) {
+        throw _CliError('cannot write ${e.path} (${e.osError?.message ?? e})');
+      }
+      rethrow;
     }
     stdout.writeln(
       [
         'Wrote $path from $origin.',
         for (final file in tokenFiles.keys) 'Wrote a token to $file.',
+        ...notes,
+        if (configFlag.isNotEmpty)
+          'Check it with `omnyshell config check ${role.name}$configFlag`.',
       ].join('\n'),
     );
 
@@ -3878,14 +3953,22 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
       final dataDir =
           home == null || (scope.isNotEmpty && home == '/var/lib/omnyshell')
           ? ''
-          : ' --data-dir $home';
+          : ' --data-dir ${_shellQuote(home)}';
       stdout.writeln(
         'Switch the service to it with `omnyshell service reconfigure '
-        '${role.name} --config $path$scope$dataDir` (or re-run with --apply).',
+        '${role.name} --config ${_shellQuote(path)}$scope$dataDir` (or re-run '
+        'with --apply).',
       );
     }
   }
 }
+
+/// [value] as one shell word, for a command line printed to be copied:
+/// single-quoted when it holds anything but safe characters.
+String _shellQuote(String value) =>
+    RegExp(r'^[A-Za-z0-9_./:=@%+-]+$').hasMatch(value)
+    ? value
+    : "'${value.replaceAll("'", r"'\''")}'";
 
 /// Parses a service's recorded `<role> start …` [arguments] with [role]'s
 /// start options.

@@ -588,14 +588,19 @@ omnyshell config generate node --apply     # …and switch the service to it
 ```
 
 - **Tokens:** each goes to a private file beside the config (`node.token`,
-  `<principal>.token` for a Hub's grants), which the file names with
+  `hub-<principal>.token` for a Hub's grants), which the file names with
   `token_file`. Pass `--inline-tokens` to keep them in the file instead.
 - **Defaults:** a value equal to its built-in default is left out.
+- **As the service applies them:** a repeated `--label` key keeps its last
+  value. A node with both a token and a key keeps the token, which is what
+  it logs in with. Anything left out is noted.
 - **Overwriting:** an existing file, or a token file holding another token,
-  is replaced only with `--force`. The old file is kept as `.bak`.
+  is replaced only with `--force`, and the old one is kept as `.bak`. If a
+  step fails, the token files are put back as they were.
 - **Where:** the file goes to `--config`, else the default location of the
   service's home (`--data-dir`, or `/var/lib/omnyshell` for a system
-  service).
+  service). Your shell's `$OMNYSHELL_<ROLE>_CONFIG` is not the service's, so
+  it is not followed.
 - **Switching the service:** `--apply` makes the service run
   `<role> start --config <file>`, keeping its scope and environment. It
   restarts if it was running. Without `--apply`, the command prints the

@@ -32,6 +32,8 @@ void main() {
     // Empty is ignored: a developer's own variables never point here.
     'OMNYSHELL_HUB_CONFIG': '',
     'OMNYSHELL_NODE_CONFIG': '',
+    // Where Windows keeps the service registry.
+    'LOCALAPPDATA': home.path,
     ...extra,
   };
 
@@ -272,8 +274,8 @@ auth: {principal: svc, token: inline-n0de-s3cret}
       expect(text, contains('roles: ["admin", "ops"]'));
       expect(text, isNot(contains('s3cret')));
       for (final (name, token) in [
-        ('alice.token', 's3cret'),
-        ('alice_2.token', 'other'),
+        ('hub-alice.token', 's3cret'),
+        ('hub-alice_2.token', 'other'),
       ]) {
         final tokenFile = File(p.join(omnyHome, name));
         expect(tokenFile.readAsStringSync().trim(), token);
@@ -317,18 +319,95 @@ auth: {principal: svc, token: inline-n0de-s3cret}
       expect(r.exitCode, 1);
       expect(r.stderr, contains('already exists'));
 
-      // Another token in alice.token is never overwritten silently.
+      // Another token in the file is never overwritten silently, and is
+      // kept as .bak when forced.
+      final tokenFile = File(p.join(omnyHome, 'hub-alice.token'));
       File(p.join(omnyHome, 'hub.yaml')).deleteSync();
-      File(p.join(omnyHome, 'alice.token')).writeAsStringSync('in-use\n');
+      tokenFile.writeAsStringSync('in-use\n');
       r = await omnyshell(args);
       expect(r.exitCode, 1);
-      expect(r.stderr, contains('alice.token holds another token'));
+      expect(r.stderr, contains('hub-alice.token holds another token'));
       r = await omnyshell([...args, '--force']);
       expect(r.exitCode, 0, reason: '${r.stderr}');
-      expect(
-        File(p.join(omnyHome, 'alice.token')).readAsStringSync().trim(),
-        's3cret',
-      );
+      expect(r.stdout, contains('hub-alice.token.bak'));
+      expect(tokenFile.readAsStringSync().trim(), 's3cret');
+      final bak = File('${tokenFile.path}.bak');
+      expect(bak.readAsStringSync(), 'in-use\n');
+      expect(bak.statSync().modeString(), 'rw-------');
+    });
+
+    test('principals differing only in case get their own files', () async {
+      final r = await omnyshell([
+        'config',
+        'generate',
+        'hub',
+        '--from-service-args',
+        hubServiceArgs([
+          '--grant-token',
+          'Alice:AAA:admin',
+          '--grant-token',
+          'alice:bbb:',
+        ]),
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      // Distinct even where the file system ignores case.
+      final names = [
+        for (final f in Directory(omnyHome).listSync())
+          if (f.path.endsWith('.token')) p.basename(f.path),
+      ]..sort();
+      expect(names, ['hub-Alice.token', 'hub-alice_2.token']);
+      final check = await omnyshell(['config', 'show', 'hub']);
+      expect(check.stdout, contains('Alice [admin]'));
+    });
+
+    test('a node with a token and a key keeps the token it uses', () async {
+      final r = await omnyshell([
+        'config',
+        'generate',
+        'node',
+        '--from-service-args',
+        jsonEncode([
+          'node',
+          'start',
+          '--hub',
+          'wss://h:1',
+          '--id',
+          'n1',
+          '--principal',
+          'svc',
+          '--token',
+          'T',
+          '--key',
+          '/k',
+          '--label',
+          'a=1',
+          '--label',
+          'a=2',
+          '--label',
+          'bare',
+        ]),
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stderr, contains('unused --key is left out'));
+      expect(r.stderr, contains('label "bare" has no key=value'));
+      final shown = await omnyshell(['config', 'show', 'node']);
+      // The node applies the last value of a repeated label.
+      expect(shown.stdout, contains('a=2 (file)'));
+      expect(shown.stdout, isNot(contains('a=1')));
+      expect(shown.stdout, contains('•••• (file '));
+    });
+
+    test('--profile-sync is not written', () async {
+      final r = await omnyshell([
+        'config',
+        'generate',
+        'node',
+        '--id',
+        'n1',
+        '--profile-sync',
+      ]);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('--profile-sync is the default'));
     });
 
     test(
