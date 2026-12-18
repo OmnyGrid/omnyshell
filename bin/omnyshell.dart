@@ -121,8 +121,9 @@ class _ArgOptions implements _Options {
 }
 
 /// Only the flags given on the command line: an option left at its default
-/// reads as unset (`null`, an empty list, `false`). Used to add explicit
-/// overrides to a service that otherwise runs from its config file.
+/// reads as unset (`null`, or an empty list), so a flag given as false
+/// (`--no-insecure-skip-verify`) is told from one not given. Used to add
+/// explicit overrides to a service that otherwise runs from its config file.
 class _GivenOptions implements _Options {
   _GivenOptions(this.args);
 
@@ -132,11 +133,7 @@ class _GivenOptions implements _Options {
   Object? operator [](String name) {
     if (!args.options.contains(name)) return null;
     if (args.wasParsed(name)) return args[name];
-    return switch (args[name]) {
-      List<Object?>() => const <String>[],
-      bool() => false,
-      _ => null,
-    };
+    return args[name] is List ? const <String>[] : null;
   }
 }
 
@@ -144,22 +141,36 @@ class _GivenOptions implements _Options {
 /// role's config file (`hub.yaml` / `node.yaml`, see [lookupServerConfig]),
 /// else the flag's built-in default.
 class _StartSettings implements _Options {
-  _StartSettings._(this.args, this.lookup, this.file);
+  _StartSettings._(this.role, this.args, this.lookup, this.file);
 
   /// Loads [role]'s config file for [args]: `--config` when [args] has it,
   /// else the role's variable, else the default location when it exists.
   /// With [resolveSecrets] false, tokens are only checked for shape (a
   /// service install, whose environment may differ). Warnings go to stderr.
+  ///
+  /// [home] overrides the base of the default location (a service's own
+  /// `OMNYSHELL_HOME`). `--no-config` skips the file: what a service
+  /// installed from flags alone runs, so a file created later never changes
+  /// it.
   factory _StartSettings.load(
     ServerRole role,
     ArgResults args, {
     bool resolveSecrets = true,
+    String? home,
   }) {
     final explicit = args.options.contains('config')
         ? (args['config'] as String?)?.trim()
         : null;
-    final lookup = lookupServerConfig(role, explicit: explicit);
-    final path = lookup.path;
+    if (explicit != null && explicit.isEmpty) {
+      throw _CliError('--config needs a file');
+    }
+    final noConfig =
+        args.options.contains('no-config') && args['no-config'] as bool;
+    if (noConfig && explicit != null) {
+      throw _CliError('use either --config or --no-config, not both');
+    }
+    final lookup = lookupServerConfig(role, explicit: explicit, home: home);
+    final path = noConfig ? null : lookup.path;
     ServerFileConfig? file;
     if (path != null) {
       try {
@@ -171,10 +182,33 @@ class _StartSettings implements _Options {
         stderr.writeln('warning: $warning');
       }
     }
-    return _StartSettings._(args, lookup, file);
+    return _StartSettings._(role, args, lookup, file);
   }
 
+  final ServerRole role;
   final ArgResults args;
+
+  /// Options that are one choice between them: the Hub's TLS source
+  /// (`--tls-dir`, or `--cert` + `--key`) and the Node's credential
+  /// (`--token` or `--key`). A flag given for any of them replaces the
+  /// file's whole group, so `--tls-dir` overrides a file's `cert`/`key`
+  /// rather than conflicting with them.
+  static const _exclusiveGroups = {
+    ServerRole.hub: [
+      {'tls-dir', 'cert', 'key'},
+    ],
+    ServerRole.node: [
+      {'token', 'key'},
+    ],
+  };
+
+  /// Whether [name]'s value must come from the command line: it, or
+  /// another option of its group, was given there.
+  bool _fromFlags(String name) =>
+      given(name) ||
+      _exclusiveGroups[role]!.any(
+        (group) => group.contains(name) && group.any(given),
+      );
 
   /// Where the config file was looked for.
   final ServerConfigLookup lookup;
@@ -186,17 +220,19 @@ class _StartSettings implements _Options {
   bool given(String name) =>
       args.options.contains(name) && args.wasParsed(name);
 
+  /// A list option given on the command line (`--label`, `--grant-token`)
+  /// replaces the file's whole list.
   @override
   Object? operator [](String name) {
-    if (!given(name)) {
+    if (!_fromFlags(name)) {
       final fromFile = file?.values[name];
       if (fromFile != null) return fromFile;
     }
     return args.options.contains(name) ? args[name] : null;
   }
 
-  /// The Hub's token grants: the `--grant-token` flags when given, else the
-  /// file's `auth.tokens`.
+  /// The Hub's token grants: the `--grant-token` flags when given (they
+  /// replace the file's list), else the file's `auth.tokens`.
   List<HubTokenGrant> get grants {
     final file = this.file;
     if (given('grant-token') || file == null) {
@@ -224,17 +260,24 @@ List<HubTokenGrant> _parseGrantFlags(List<String> entries) => [
       ),
 ];
 
-/// Adds `--config` for [role] to [parser].
+/// Adds `--config` and `--no-config` for [role] to [parser].
 void _addConfigOption(ArgParser parser, String role) {
-  parser.addOption(
-    'config',
-    abbr: 'c',
-    help:
-        'The $role configuration file (YAML). Default: '
-        '\$OMNYSHELL_${role.toUpperCase()}_CONFIG, else '
-        '~/.omnyshell/$role.yaml when it exists. Flags override its values. '
-        'See `omnyshell config init $role`.',
-  );
+  parser
+    ..addOption(
+      'config',
+      abbr: 'c',
+      help:
+          'The $role configuration file (YAML). Default: '
+          '\$OMNYSHELL_${role.toUpperCase()}_CONFIG, else '
+          '~/.omnyshell/$role.yaml when it exists. Flags override its values '
+          '(a list flag such as --label replaces its whole list). See '
+          '`omnyshell config init $role`.',
+    )
+    ..addFlag(
+      'no-config',
+      negatable: false,
+      help: 'Ignore any configuration file: use the flags alone.',
+    );
 }
 
 // --- Shared option helpers ---------------------------------------------------
@@ -260,10 +303,10 @@ void _addConnectionOptions(ArgParser parser, {bool includeKey = true}) {
     )
     ..addFlag(
       'insecure-skip-verify',
-      negatable: false,
       help:
           'Skip ALL TLS verification (trusts any cert, ignores hostname). '
-          'Insecure — prefer --ca; use only when no CA is available.',
+          'Insecure — prefer --ca; use only when no CA is available. '
+          '--no-insecure-skip-verify overrides a config file that sets it.',
     );
 }
 
@@ -433,6 +476,13 @@ void _addNodeExtraOptions(ArgParser parser) {
           'Do not derive PATH from your shell rc on an interactive start; use '
           'the existing profile as-is.',
     )
+    ..addFlag(
+      'profile-sync',
+      negatable: false,
+      help:
+          'Derive PATH from your shell rc on an interactive start even when '
+          'the config file sets profile_sync: false.',
+    )
     ..addOption(
       'pty-backend',
       allowed: ['script', 'native', 'none'],
@@ -564,6 +614,16 @@ List<String> _serviceStartArgs(String role, _Options args) {
     _emitOption(out, 'tunnel-port-range', args['tunnel-port-range']);
     _emitOption(out, 'tunnel-public-host', args['tunnel-public-host']);
     _emitPathOption(out, 'tunnel-tls-dir', args['tunnel-tls-dir']);
+    // Only a limit other than the default: the service then follows a
+    // later release's default rather than pinning today's.
+    for (final (flag, defaultSize) in const [
+      ('tunnel-cache-max-per-tunnel', '32MiB'),
+      ('tunnel-cache-max-total', '128MiB'),
+    ]) {
+      if (args[flag] case final String size when size != defaultSize) {
+        _emitOption(out, flag, size);
+      }
+    }
     _emitPathOption(out, 'ai-config', args['ai-config']);
   } else {
     _emitOption(out, 'hub', args['hub']);
@@ -571,14 +631,23 @@ List<String> _serviceStartArgs(String role, _Options args) {
     _emitOption(out, 'token', args['token']);
     _emitPathOption(out, 'key', args['key']);
     _emitPathOption(out, 'ca', args['ca']);
-    if (args['insecure-skip-verify'] as bool? ?? false) {
-      out.add('--insecure-skip-verify');
+    switch (args['insecure-skip-verify']) {
+      case true:
+        out.add('--insecure-skip-verify');
+      // Given as false over a config file that sets it (only _GivenOptions
+      // tells a false from an unset flag).
+      case false when args is _GivenOptions:
+        out.add('--no-insecure-skip-verify');
     }
     _emitOption(out, 'id', args['id']);
     _emitOption(out, 'name', args['name']);
     _emitMultiOption(out, 'label', args['label'] as List<String>);
     _emitOption(out, 'shell', args['shell']);
     _emitOption(out, 'pty-backend', args['pty-backend']);
+    _emitPathOption(out, 'profile', args['profile']);
+    for (final flag in const ['no-profile-sync', 'profile-sync']) {
+      if (args[flag] == true) out.add('--$flag');
+    }
   }
   return out;
 }
@@ -3101,7 +3170,10 @@ class NodeStartCommand extends Command<void> {
     await _maybeSyncNodeProfile(
       profilePath: profilePath,
       shell: _resolveNodeShell(shell),
-      disabled: args['no-profile-sync'] as bool,
+      // --profile-sync overrides a file's `profile_sync: false`.
+      disabled:
+          !(args['profile-sync'] as bool? ?? false) &&
+          args['no-profile-sync'] as bool,
     );
     // Followed while the node runs: an edit (or a `node profile sync` from
     // another process) applies to the next session, no restart needed. Each
@@ -3218,10 +3290,13 @@ abstract class _ConfigRoleCommand extends Command<void> {
   ServerRole get role => ServerRole.tryParse(_requireRole(argResults!))!;
 
   /// Where the role's file is looked for, honoring `--config`.
-  ServerConfigLookup lookup() => lookupServerConfig(
-    role,
-    explicit: (argResults!['config'] as String?)?.trim(),
-  );
+  ServerConfigLookup lookup() {
+    final explicit = (argResults!['config'] as String?)?.trim();
+    if (explicit != null && explicit.isEmpty) {
+      throw _CliError('--config needs a file');
+    }
+    return lookupServerConfig(role, explicit: explicit);
+  }
 
   /// The role's file, or an error naming where it was looked for.
   String requirePath() {
@@ -3466,7 +3541,13 @@ class ConfigInitCommand extends _ConfigRoleCommand {
         throw _CliError('$path already exists (use --force to replace it)');
       }
       backup = '$path.bak';
-      file.copySync(backup);
+      // Private like the file: copySync would keep a looser mode of an
+      // older .bak it overwrites.
+      try {
+        writePrivateFile(backup, file.readAsStringSync());
+      } on ServerConfigException catch (e) {
+        throw _CliError(e.message);
+      }
     }
     final text = serverConfigTemplate(role, values: values);
     // Never write a starter that would not parse.
@@ -3612,17 +3693,38 @@ class ServiceCommand extends Command<void> {
 /// service applies changes, and its tokens stay out of the service
 /// definition. Without one, every start flag is captured, as before.
 svc.ServiceDescriptor _serviceDescriptor(String role, ArgResults args) {
+  final scope = (args['system'] as bool)
+      ? svc.ServiceScope.system
+      : svc.ServiceScope.user;
+  // The service's own OMNYSHELL_HOME (--data-dir, or the system default):
+  // its default config file is the one beside its state, not the
+  // installer's (`sudo` makes that root's anyway).
+  final dataDir = args['data-dir'] as String?;
+  final serviceHome = dataDir != null && dataDir.isNotEmpty
+      ? Directory(dataDir).absolute.path
+      : scope == svc.ServiceScope.system
+      ? '/var/lib/omnyshell'
+      : null;
   // Tokens are not read here: the service may see other variables than
   // this shell. They are tried below, only to warn.
   final settings = _StartSettings.load(
     ServerRole.tryParse(role)!,
     args,
     resolveSecrets: false,
+    home: serviceHome,
   );
-  if (role == 'hub') {
-    _validateHubArgs(settings);
-  } else {
-    _validateNodeArgs(settings);
+  try {
+    if (role == 'hub') {
+      _validateHubArgs(settings);
+    } else {
+      _validateNodeArgs(settings);
+    }
+  } on _CliError catch (e) {
+    if (settings.file != null) rethrow;
+    throw _CliError(
+      '${e.message}\n(or give the settings in a configuration file: '
+      '--config <file>; none at ${settings.lookup.steps.last.path})',
+    );
   }
   final file = settings.file;
   if (file != null) {
@@ -3646,7 +3748,12 @@ svc.ServiceDescriptor _serviceDescriptor(String role, ArgResults args) {
     }
   }
   final arguments = file == null
-      ? _serviceStartArgs(role, _ArgOptions(args))
+      ? [
+          ..._serviceStartArgs(role, _ArgOptions(args)),
+          // Installed from flags: a config file created later must not
+          // change the service at its next restart.
+          '--no-config',
+        ]
       : [
           role,
           'start',
@@ -3655,16 +3762,7 @@ svc.ServiceDescriptor _serviceDescriptor(String role, ArgResults args) {
           // The explicit overrides, after `<role> start`.
           ..._serviceStartArgs(role, _GivenOptions(args)).skip(2),
         ];
-  final scope = (args['system'] as bool)
-      ? svc.ServiceScope.system
-      : svc.ServiceScope.user;
-  final env = <String, String>{};
-  final dataDir = args['data-dir'] as String?;
-  if (dataDir != null && dataDir.isNotEmpty) {
-    env['OMNYSHELL_HOME'] = Directory(dataDir).absolute.path;
-  } else if (scope == svc.ServiceScope.system) {
-    env['OMNYSHELL_HOME'] = '/var/lib/omnyshell';
-  }
+  final env = <String, String>{'OMNYSHELL_HOME': ?serviceHome};
   return svc.ServiceDescriptor.forCurrentExecutable(
     packageName: _servicePackage,
     serviceName: role,
@@ -3697,9 +3795,16 @@ void _addServiceConfigOptions(ArgParser parser) {
       help:
           'The role\'s configuration file (YAML). Default: '
           '\$OMNYSHELL_HUB_CONFIG / \$OMNYSHELL_NODE_CONFIG, else '
-          '~/.omnyshell/hub.yaml / node.yaml when it exists. The service then '
-          'runs `<role> start --config <file>` (plus any flags given here), '
-          'so edit the file and `service restart` to apply changes.',
+          '<home>/.omnyshell/hub.yaml / node.yaml when it exists, where '
+          '<home> is the service\'s (--data-dir, /var/lib/omnyshell under '
+          '--system, else yours). The service then runs '
+          '`<role> start --config <file>` (plus any flags given here), so edit '
+          'the file and `service restart` to apply changes.',
+    )
+    ..addFlag(
+      'no-config',
+      negatable: false,
+      help: 'Ignore any configuration file: capture the flags alone.',
     );
 }
 

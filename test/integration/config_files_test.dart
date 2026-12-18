@@ -26,6 +26,9 @@ void main() {
     'HOME': home.path,
     'XDG_DATA_HOME': home.path,
     'OMNYSHELL_HOME': home.path,
+    // Empty is ignored: a developer's own variables never point here.
+    'OMNYSHELL_HUB_CONFIG': '',
+    'OMNYSHELL_NODE_CONFIG': '',
     ...extra,
   };
 
@@ -160,6 +163,35 @@ auth:
       expect(r.stderr, contains('--id is for `config init node`'));
     });
 
+    test('init writes values exactly, however they look', () async {
+      final r = await omnyshell([
+        'config',
+        'init',
+        'node',
+        '--hub',
+        'wss://h:1',
+        '--id',
+        '0123',
+        '--name',
+        'Web #2',
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final shown = await omnyshell(['config', 'show', 'node']);
+      expect(shown.stdout, contains('0123 (file)'));
+      expect(shown.stdout, contains('Web #2 (file)'));
+    });
+
+    test('--force keeps a private .bak, even over a looser old one', () async {
+      writeConfig('node.yaml', 'id: old\n');
+      final bak = File(p.join(omnyHome, 'node.yaml.bak'))
+        ..writeAsStringSync('older');
+      Process.runSync('chmod', ['644', bak.path]);
+      final r = await omnyshell(['config', 'init', 'node', '--force']);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(bak.readAsStringSync(), 'id: old\n');
+      expect(bak.statSync().modeString(), 'rw-------');
+    });
+
     test('--config names another file, which must exist', () async {
       final other = p.join(home.path, 'etc', 'node.yaml');
       var r = await omnyshell(['config', 'show', 'node', '--config', other]);
@@ -169,6 +201,113 @@ auth:
       expect(r.exitCode, 0, reason: '${r.stderr}');
       expect(r.stdout, contains('--config $other'));
       expect(File(other).existsSync(), isTrue);
+    });
+  });
+
+  group('precedence and opting out', () {
+    test('a TLS flag replaces the file\'s whole TLS choice', () async {
+      final tls = Directory(p.join(home.path, 'tls'))..createSync();
+      File(p.join(tls.path, 'fullchain.pem')).writeAsStringSync('x');
+      File(p.join(tls.path, 'privkey.pem')).writeAsStringSync('x');
+      writeConfig('hub.yaml', '''
+tls:
+  cert: ${cert('localhost.crt')}
+  key: ${cert('localhost.key')}
+auth:
+  tokens:
+    - {principal: a, token: t}
+''');
+      final r = await omnyshell([
+        'service',
+        'install',
+        'hub',
+        '--dry-run',
+        '--tls-dir',
+        tls.path,
+      ]);
+      // Not "use either --tls-dir or --cert/--key".
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains('--tls-dir'));
+      expect(r.stdout, contains('--config'));
+    });
+
+    test('--key replaces the file\'s token', () async {
+      File(p.join(omnyHome, 'node.token'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('t\n');
+      writeConfig('node.yaml', '''
+hub: wss://127.0.0.1:9
+id: n1
+auth: {principal: svc, token_file: node.token}
+''');
+      final missing = p.join(home.path, 'missing.key');
+      // The key is read (and missing) rather than the file's token used.
+      final r = await omnyshell(['node', 'start', '--key', missing]);
+      expect(r.exitCode, isNot(0));
+      expect('${r.stderr}', contains(missing));
+    });
+
+    test('--no-config ignores the file; not with --config', () async {
+      writeConfig('node.yaml', 'id: from-file\n');
+      var r = await omnyshell(['node', 'start', '--no-config']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('--id is required'));
+      r = await omnyshell([
+        'node',
+        'start',
+        '--no-config',
+        '--config',
+        p.join(omnyHome, 'node.yaml'),
+      ]);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('either --config or --no-config'));
+      r = await omnyshell(['node', 'start', '--config', '']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('--config needs a file'));
+    });
+
+    test('an explicit false overrides the file in a service', () async {
+      writeConfig('node.yaml', '''
+hub: wss://h:1
+id: n1
+auth: {principal: svc, token: t}
+tls: {insecure_skip_verify: true}
+''');
+      final r = await omnyshell([
+        'service',
+        'install',
+        'node',
+        '--dry-run',
+        '--no-insecure-skip-verify',
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains('--no-insecure-skip-verify'));
+    });
+
+    test('a --data-dir service reads its own home\'s file', () async {
+      final data = Directory(p.join(home.path, 'data'));
+      final file = File(p.join(data.path, '.omnyshell', 'node.yaml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          'hub: wss://h:1\nid: n1\nauth: {principal: svc, token: t}\n',
+        );
+      Process.runSync('chmod', ['600', file.path]);
+      final r = await omnyshell([
+        'service',
+        'install',
+        'node',
+        '--dry-run',
+        '--data-dir',
+        data.path,
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains(file.path));
+    });
+
+    test('a failed flags-only install points at --config', () async {
+      final r = await omnyshell(['service', 'install', 'hub', '--dry-run']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('--config <file>'));
     });
   });
 

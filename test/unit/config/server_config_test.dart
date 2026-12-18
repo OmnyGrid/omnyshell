@@ -277,6 +277,10 @@ auth:
           'size',
         ]);
         fails(() => hub('a: [\n'), ['not valid YAML']);
+        // The line is given, never the text (which could hold a token).
+        fails(() => hub('host: a\nport: 1\nport: 2\n'), [
+          'not valid YAML (line 3)',
+        ]);
       });
 
       test('a token grant without a principal or a token', () {
@@ -368,6 +372,17 @@ profile_sync: false
       });
       expect(config.secretSources, {'token': 'env NODE_TOKEN'});
       expect(config.grants, isEmpty);
+    });
+
+    test('numbers keep their written text', () {
+      final config = node(
+        'id: 007\nname: 1.10\nlabels:\n  version: 1.10\n  build: 0042\n'
+        '  empty:\n',
+      );
+      expect(config.values['id'], '007');
+      expect(config.values['name'], '1.10');
+      // A label with no value is left out.
+      expect(config.values['label'], ['version=1.10', 'build=0042']);
     });
 
     test('a key file instead of a token', () {
@@ -465,14 +480,30 @@ profile_sync: false
       expect(nodeConfig.values['principal'], 'svc');
     });
 
-    test('an unset name stays commented out', () {
+    test('unset placeholders stay commented out', () {
       final config = parseServerConfig(
         ServerRole.node,
         serverConfigTemplate(ServerRole.node),
         path: configPath,
         resolveSecrets: false,
       );
-      expect(config.values.containsKey('name'), isFalse);
+      expect(config.values.keys, isNot(contains('hub')));
+      expect(config.values.keys, isNot(contains('id')));
+      expect(config.values.keys, isNot(contains('name')));
+    });
+
+    test('given values read back exactly', () {
+      final config = parseServerConfig(
+        ServerRole.node,
+        serverConfigTemplate(
+          ServerRole.node,
+          values: {'id': '0123', 'name': 'Web #2 "x"', 'hub': 'wss://h:1'},
+        ),
+        path: configPath,
+        resolveSecrets: false,
+      );
+      expect(config.values['id'], '0123');
+      expect(config.values['name'], 'Web #2 "x"');
     });
   });
 
@@ -503,8 +534,12 @@ profile_sync: false
       writePrivateFile(file, 'secret\n');
       expect(File(file).readAsStringSync(), 'secret\n');
       expect(File(file).statSync().modeString(), 'rw-------');
+      // The directory it made is private too, and no staging is left.
+      expect(File(p.dirname(file)).statSync().modeString(), 'rwx------');
+      expect(Directory(p.dirname(file)).listSync(), hasLength(1));
       // Replacing keeps the restriction.
       writePrivateFile(file, 'other\n');
+      expect(File(file).readAsStringSync(), 'other\n');
       expect(File(file).statSync().modeString(), 'rw-------');
     }, testOn: '!windows');
 

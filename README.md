@@ -486,6 +486,14 @@ are used alone, as before. `omnyshell config path <hub|node>` shows the lookup.
 **Precedence.** A flag given on the command line, then the file, then the
 built-in default. So `node start --id other` overrides the file's `id` for one
 run.
+- **Choices:** a choice is overridden whole. Any of `--tls-dir`, `--cert` or
+  `--key` replaces the file's whole `tls` section, and `--token` or `--key`
+  replaces a node's whole credential.
+- **Lists:** a list flag (`--label`, `--grant-token`) replaces the file's
+  whole list.
+- **Turning a setting back off:** `--no-insecure-skip-verify` and
+  `--profile-sync` override a file that turns those on or off.
+- **Ignoring the file:** `--no-config` uses the flags alone.
 
 **Relative paths** in the file are relative to the file itself, and `~` is
 expanded.
@@ -613,8 +621,13 @@ omnyshell service uninstall hub
   at install time, so relative paths work regardless of the service's working
   directory.
 - **With a config file** (`--config`, `$OMNYSHELL_HUB_CONFIG` /
-  `$OMNYSHELL_NODE_CONFIG`, or an existing `~/.omnyshell/hub.yaml` /
-  `node.yaml`):
+  `$OMNYSHELL_NODE_CONFIG`, or an existing `.omnyshell/hub.yaml` /
+  `node.yaml` in the service's home):
+  - The service's home is `--data-dir`, `/var/lib/omnyshell` under
+    `--system`, else yours.
+  - For a system service, create the file with
+    `sudo OMNYSHELL_HOME=/var/lib/omnyshell omnyshell config init hub`, or
+    pass `--config <file>`.
   - The service runs `<role> start --config <absolute path>`, plus only the
     flags you passed to `service install`.
   - To change a setting, edit the file and run `service restart <role>`.
@@ -625,9 +638,11 @@ omnyshell service uninstall hub
   omnyshell config init hub --tls-dir /etc/letsencrypt/live/hub.example.com
   omnyshell service install hub          # runs: hub start --config ~/.omnyshell/hub.yaml
   ```
-- **Without a config file, flags are captured at install time.** To change
-  them later, re-run `service install --force <role> …`, or
-  `service reconfigure <role> …` (which keeps the running state).
+- **Without a config file, flags are captured at install time.**
+  - The service also gets `--no-config`, so a config file created later
+    cannot change it.
+  - To change the flags later, re-run `service install --force <role> …`, or
+    `service reconfigure <role> …` (which keeps the running state).
 - **Secrets:** tokens passed as flags are stored in the generated unit/plist.
   Restrict access to that file on shared machines, or move the tokens into a
   config file.

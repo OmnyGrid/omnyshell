@@ -7,6 +7,7 @@
 /// default < file < flag.
 library;
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -319,24 +320,24 @@ ServerFileConfig parseServerConfig(
   Map<String, String>? environment,
   bool resolveSecrets = true,
 }) {
-  final Object? doc;
+  final YamlNode root;
   try {
-    doc = loadYaml(text);
+    root = loadYamlNode(text);
   } on YamlException catch (e) {
-    throw ServerConfigException('$path: not valid YAML: ${e.message}');
+    // The line only: the excerpt `toString` adds could show an inline token.
+    final line = e.span == null ? '' : ' (line ${e.span!.start.line + 1})';
+    throw ServerConfigException('$path: not valid YAML$line: ${e.message}');
   }
-  final root = doc ?? <Object?, Object?>{};
   final parser = _Parser(
     path: path,
     environment: environment ?? Platform.environment,
     resolveSecrets: resolveSecrets,
   );
-  final map = parser.map(root, '');
   switch (role) {
     case ServerRole.hub:
-      parser.parseHub(map);
+      parser.parseHub(root);
     case ServerRole.node:
-      parser.parseNode(map);
+      parser.parseNode(root);
   }
   return ServerFileConfig._(
     role: role,
@@ -372,25 +373,38 @@ class _Parser {
       prefix.isEmpty ? '$key' : '$prefix.$key';
 
   /// [node] as a map (`null` = empty), its keys checked against [allowed].
+  /// Its values are [plain]: a key with no value is left out.
   Map<String, Object?> map(
     Object? node,
     String key, [
     Set<String> allowed = const {},
   ]) {
-    if (node == null) return {};
-    if (node is! Map) fail(key.isEmpty ? '(top level)' : key, 'expected a map');
+    if (node == null || (node is YamlScalar && node.value == null)) return {};
+    if (node is! YamlMap) {
+      fail(key.isEmpty ? '(top level)' : key, 'expected a map');
+    }
     final out = <String, Object?>{};
-    for (final entry in node.entries) {
-      final name = '${entry.key}';
+    for (final entry in node.nodes.entries) {
+      final name = '${(entry.key as YamlNode).value}';
       if (allowed.isNotEmpty && !allowed.contains(name)) {
         fail(
           join(key, name),
           'unknown key (expected one of ${allowed.join(', ')})',
         );
       }
-      out[name] = entry.value;
+      final value = plain(entry.value);
+      if (value != null) out[name] = value;
     }
     return out;
+  }
+
+  /// A YAML [node] as the parser reads it: a string, a `bool` or `null`
+  /// as is; a number as written (`007` stays `007`, `1.10` stays `1.10`,
+  /// where the parsed number would lose that); a map or list as its node.
+  static Object? plain(YamlNode node) {
+    if (node is! YamlScalar) return node;
+    final value = node.value;
+    return value is num ? node.span.text.trim() : value;
   }
 
   /// A scalar at [key] as a trimmed string, or `null` when absent or empty.
@@ -469,9 +483,9 @@ class _Parser {
     }
   }
 
-  void parseHub(Map<String, Object?> root) {
+  void parseHub(YamlNode document) {
     const top = {'host', 'port', 'tls', 'auth', 'tunnels', 'ai_config'};
-    map(root, '', top);
+    final root = map(document, '', top);
     set('host', string(root, 'host', ''));
     if (root['port'] != null) {
       final port = int.tryParse('${root['port']}');
@@ -490,10 +504,10 @@ class _Parser {
     set('authorized-keys', pathValue(auth, 'authorized_keys', 'auth'));
     final tokens = auth['tokens'];
     if (tokens != null) {
-      if (tokens is! List) fail('auth.tokens', 'expected a list');
+      if (tokens is! YamlList) fail('auth.tokens', 'expected a list');
       for (var i = 0; i < tokens.length; i++) {
         final prefix = 'auth.tokens[$i]';
-        final entry = map(tokens[i], prefix, {
+        final entry = map(tokens.nodes[i], prefix, {
           'principal',
           'roles',
           'token',
@@ -563,7 +577,7 @@ class _Parser {
     set('ai-config', pathValue(root, 'ai_config', ''));
   }
 
-  void parseNode(Map<String, Object?> root) {
+  void parseNode(YamlNode document) {
     const top = {
       'hub',
       'id',
@@ -576,7 +590,7 @@ class _Parser {
       'profile',
       'profile_sync',
     };
-    map(root, '', top);
+    final root = map(document, '', top);
     final hub = string(root, 'hub', '');
     if (hub != null) {
       final uri = Uri.tryParse(hub);
@@ -633,23 +647,48 @@ String generateServerToken() {
   ].join();
 }
 
-/// Writes [text] to [path] readable by its owner only, creating its
-/// directory. On POSIX the file is created empty and restricted (mode 600)
-/// before [text] is written, so a secret in it is never readable by others,
-/// even briefly. An existing file is replaced, keeping its restriction.
+/// Writes [text] to [path] readable by its owner only, replacing any file
+/// there.
+///
+/// On POSIX it is written in a fresh private directory (mode 700) beside
+/// [path], restricted to mode 600, then renamed into place: no other user
+/// can open it at any point, as one could between creating a file with the
+/// usual mode and restricting it. A directory it has to create is made
+/// private (700) too.
 void writePrivateFile(String path, String text) {
   final file = File(path);
-  file.parent.createSync(recursive: true);
-  if (!Platform.isWindows) {
-    file.writeAsStringSync('');
-    final result = Process.runSync('chmod', ['600', path]);
-    if (result.exitCode != 0) {
-      throw ServerConfigException(
-        '$path: cannot restrict it to its owner (${result.stderr})',
-      );
-    }
+  final parent = file.parent;
+  if (!parent.existsSync()) {
+    parent.createSync(recursive: true);
+    _chmod('700', parent.path);
   }
-  file.writeAsStringSync(text);
+  if (Platform.isWindows) {
+    file.writeAsStringSync(text);
+    return;
+  }
+  // createTemp makes a 700 directory (mkdtemp), on the same file system as
+  // [path], so the rename below is atomic.
+  final staging = parent.createTempSync('.${p.basename(path)}.');
+  try {
+    final staged = File(p.join(staging.path, p.basename(path)));
+    staged.writeAsStringSync('');
+    _chmod('600', staged.path);
+    staged.writeAsStringSync(text);
+    staged.renameSync(path);
+  } finally {
+    staging.deleteSync(recursive: true);
+  }
+}
+
+/// Sets [mode] on [path] (POSIX), or throws a [ServerConfigException].
+void _chmod(String mode, String path) {
+  if (Platform.isWindows) return;
+  final result = Process.runSync('chmod', [mode, path]);
+  if (result.exitCode != 0) {
+    throw ServerConfigException(
+      '$path: cannot restrict it to its owner (${result.stderr})',
+    );
+  }
 }
 
 /// A commented starter file for [role], with [values] (by YAML key: `host`,
@@ -658,7 +697,13 @@ String serverConfigTemplate(
   ServerRole role, {
   Map<String, String> values = const {},
 }) {
-  String v(String key, String fallback) => values[key] ?? fallback;
+  /// The value for [key], else the example [fallback]. A given value is
+  /// written JSON-quoted, which is a valid YAML double-quoted string: a `#`
+  /// or a number-like id (`0123`) then reads back exactly as given.
+  String v(String key, String fallback) {
+    final value = values[key];
+    return value == null ? fallback : jsonEncode(value);
+  }
 
   /// Comments out a line whose value was not given (its example stays).
   String opt(String key) => values.containsKey(key) ? '' : '# ';
@@ -709,8 +754,8 @@ auth:
 # Relative paths are relative to this file. Check it with:
 #   omnyshell config check node
 
-hub: ${v('hub', 'wss://hub.example.com:8443')}
-id: ${v('id', 'my-node')}
+${opt('hub')}hub: ${v('hub', 'wss://hub.example.com:8443')}
+${opt('id')}id: ${v('id', 'my-node')}
 ${opt('name')}name: ${v('name', 'My node')}
 # labels:
 #   env: prod

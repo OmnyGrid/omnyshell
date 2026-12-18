@@ -7,19 +7,45 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+/// An empty OmnyShell home, so a developer's ~/.omnyshell/hub.yaml or
+/// node.yaml never turns these flag-only installs into config-file ones.
+final _emptyOmnyHome = Directory.systemTemp.createTempSync('service_cmd_home');
+
 /// Runs `omnyshell <args>` through the Dart VM and returns the process result.
 Future<ProcessResult> _omnyshell(List<String> args, {String? dataHome}) =>
     Process.run(
       Platform.resolvedExecutable,
       ['run', 'bin/omnyshell.dart', ...args],
-      // Point the service registry at an isolated, empty data dir so
-      // info/reinstall see "not installed" regardless of the host's state.
-      environment: dataHome == null
-          ? null
-          : {'HOME': dataHome, 'XDG_DATA_HOME': dataHome},
+      environment: {
+        'OMNYSHELL_HOME': _emptyOmnyHome.path,
+        'OMNYSHELL_HUB_CONFIG': '',
+        'OMNYSHELL_NODE_CONFIG': '',
+        // Point the service registry at an isolated, empty data dir so
+        // info/reinstall see "not installed" regardless of the host's state.
+        if (dataHome != null) ...{'HOME': dataHome, 'XDG_DATA_HOME': dataHome},
+      },
     );
 
 void main() {
+  tearDownAll(() => _emptyOmnyHome.deleteSync(recursive: true));
+
+  test('a flags-only install ignores any later config file', () async {
+    final r = await _omnyshell([
+      'service',
+      'install',
+      'node',
+      '--id',
+      'web-01',
+      '--principal',
+      'svc',
+      '--token',
+      't',
+      '--dry-run',
+    ]);
+    expect(r.exitCode, 0, reason: r.stderr.toString());
+    expect(r.stdout.toString(), contains('--no-config'));
+  });
+
   group('service install --dry-run', () {
     test(
       'hub renders the role command with absolute paths and grants',
