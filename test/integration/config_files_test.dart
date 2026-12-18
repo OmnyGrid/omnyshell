@@ -32,6 +32,8 @@ void main() {
     // Empty is ignored: a developer's own variables never point here.
     'OMNYSHELL_HUB_CONFIG': '',
     'OMNYSHELL_NODE_CONFIG': '',
+    // Where Windows keeps the service registry.
+    'LOCALAPPDATA': home.path,
     ...extra,
   };
 
@@ -227,6 +229,262 @@ auth: {principal: svc, token: inline-n0de-s3cret}
       expect(r.exitCode, 0, reason: '${r.stderr}');
       expect(r.stdout, contains('--config $other'));
       expect(File(other).existsSync(), isTrue);
+    });
+  });
+
+  group('config generate', () {
+    /// A hub service's recorded arguments, as `service install` stores them.
+    String hubServiceArgs(List<String> extra) => jsonEncode([
+      'hub',
+      'start',
+      '--host',
+      '0.0.0.0',
+      '--port',
+      '9443',
+      '--cert',
+      cert('localhost.crt'),
+      '--key',
+      cert('localhost.key'),
+      ...extra,
+      '--no-config',
+    ]);
+
+    test('from a service: tokens into private files, then it checks', () async {
+      var r = await omnyshell([
+        'config',
+        'generate',
+        'hub',
+        '--from-service-args',
+        hubServiceArgs([
+          '--grant-token',
+          'alice:s3cret:admin,ops',
+          '--grant-token',
+          'alice:other:dev',
+          '--tunnel-port-range',
+          '20000-20100',
+        ]),
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final file = p.join(omnyHome, 'hub.yaml');
+      expect(r.stdout, contains('Wrote $file from the installed hub service.'));
+      final text = File(file).readAsStringSync();
+      // The default host is left out; the tokens are not in the file.
+      expect(text, isNot(contains('\nhost:')));
+      expect(text, contains('\nport: 9443'));
+      expect(text, contains('roles: ["admin", "ops"]'));
+      expect(text, isNot(contains('s3cret')));
+      for (final (name, token) in [
+        ('hub-alice.token', 's3cret'),
+        ('hub-alice_2.token', 'other'),
+      ]) {
+        final tokenFile = File(p.join(omnyHome, name));
+        expect(tokenFile.readAsStringSync().trim(), token);
+        expect(tokenFile.statSync().modeString(), 'rw-------');
+      }
+      expect(File(file).statSync().modeString(), 'rw-------');
+
+      r = await omnyshell(['config', 'check', 'hub']);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      r = await omnyshell(['config', 'show', 'hub']);
+      expect(r.stdout, contains('alice [admin, ops], token: file'));
+      expect(r.stdout, contains('20000-20100 (file)'));
+    });
+
+    test('--dry-run prints it, tokens masked, and writes nothing', () async {
+      final r = await omnyshell([
+        'config',
+        'generate',
+        'hub',
+        '--dry-run',
+        '--inline-tokens',
+        '--from-service-args',
+        hubServiceArgs(['--grant-token', 'alice:s3cret:admin']),
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains('token: "••••"'));
+      expect('${r.stdout}${r.stderr}', isNot(contains('s3cret')));
+      expect(Directory(omnyHome).existsSync(), isFalse);
+    });
+
+    test('replaces nothing unless forced', () async {
+      final args = [
+        'config',
+        'generate',
+        'hub',
+        '--from-service-args',
+        hubServiceArgs(['--grant-token', 'alice:s3cret:admin']),
+      ];
+      expect((await omnyshell(args)).exitCode, 0);
+      var r = await omnyshell(args);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('already exists'));
+
+      // Another token in the file is never overwritten silently, and is
+      // kept as .bak when forced.
+      final tokenFile = File(p.join(omnyHome, 'hub-alice.token'));
+      File(p.join(omnyHome, 'hub.yaml')).deleteSync();
+      tokenFile.writeAsStringSync('in-use\n');
+      r = await omnyshell(args);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('hub-alice.token holds another token'));
+      r = await omnyshell([...args, '--force']);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains('hub-alice.token.bak'));
+      expect(tokenFile.readAsStringSync().trim(), 's3cret');
+      final bak = File('${tokenFile.path}.bak');
+      expect(bak.readAsStringSync(), 'in-use\n');
+      expect(bak.statSync().modeString(), 'rw-------');
+    });
+
+    test('principals differing only in case get their own files', () async {
+      final r = await omnyshell([
+        'config',
+        'generate',
+        'hub',
+        '--from-service-args',
+        hubServiceArgs([
+          '--grant-token',
+          'Alice:AAA:admin',
+          '--grant-token',
+          'alice:bbb:',
+        ]),
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      // Distinct even where the file system ignores case.
+      final names = [
+        for (final f in Directory(omnyHome).listSync())
+          if (f.path.endsWith('.token')) p.basename(f.path),
+      ]..sort();
+      expect(names, ['hub-Alice.token', 'hub-alice_2.token']);
+      final check = await omnyshell(['config', 'show', 'hub']);
+      expect(check.stdout, contains('Alice [admin]'));
+    });
+
+    test('a node with a token and a key keeps the token it uses', () async {
+      final r = await omnyshell([
+        'config',
+        'generate',
+        'node',
+        '--from-service-args',
+        jsonEncode([
+          'node',
+          'start',
+          '--hub',
+          'wss://h:1',
+          '--id',
+          'n1',
+          '--principal',
+          'svc',
+          '--token',
+          'T',
+          '--key',
+          '/k',
+          '--label',
+          'a=1',
+          '--label',
+          'a=2',
+          '--label',
+          'bare',
+        ]),
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stderr, contains('unused --key is left out'));
+      expect(r.stderr, contains('label "bare" has no key=value'));
+      final shown = await omnyshell(['config', 'show', 'node']);
+      // The node applies the last value of a repeated label.
+      expect(shown.stdout, contains('a=2 (file)'));
+      expect(shown.stdout, isNot(contains('a=1')));
+      expect(shown.stdout, contains('•••• (file '));
+    });
+
+    test('--profile-sync is not written', () async {
+      final r = await omnyshell([
+        'config',
+        'generate',
+        'node',
+        '--id',
+        'n1',
+        '--profile-sync',
+      ]);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('--profile-sync is the default'));
+    });
+
+    test(
+      'from the start flags given; a node token goes to node.token',
+      () async {
+        final r = await omnyshell([
+          'config',
+          'generate',
+          'node',
+          '--hub',
+          'wss://hub.example.com:8443',
+          '--id',
+          '007',
+          '--name',
+          'Web #2',
+          '--label',
+          'note=a, b',
+          '--principal',
+          'svc',
+          '--token',
+          'n0de-s3cret',
+          '--pty-backend',
+          'none',
+        ]);
+        expect(r.exitCode, 0, reason: '${r.stderr}');
+        expect(r.stdout, contains('from the flags given'));
+        expect(
+          File(p.join(omnyHome, 'node.token')).readAsStringSync().trim(),
+          'n0de-s3cret',
+        );
+        final shown = await omnyshell(['config', 'show', 'node']);
+        final out = '${shown.stdout}';
+        expect(out, contains('007 (file)'));
+        expect(out, contains('Web #2 (file)'));
+        expect(out, contains('note=a, b (file)'));
+        expect(out, contains('none (file)'));
+        expect(out, isNot(contains('n0de-s3cret')));
+        final check = await omnyshell(['config', 'check', 'node']);
+        expect(check.exitCode, 0, reason: '${check.stderr}');
+      },
+    );
+
+    test('rejects flags of the other role, and --apply with flags', () async {
+      var r = await omnyshell(['config', 'generate', 'node', '--port', '1']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('--port is not a node option'));
+      r = await omnyshell([
+        'config',
+        'generate',
+        'node',
+        '--id',
+        'n1',
+        '--apply',
+      ]);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('give no start flags'));
+    });
+
+    test(
+      'a service already on a config file has nothing to generate',
+      () async {
+        final r = await omnyshell([
+          'config',
+          'generate',
+          'node',
+          '--from-service-args',
+          jsonEncode(['node', 'start', '--config', '/etc/node.yaml']),
+        ]);
+        expect(r.exitCode, 1);
+        expect(r.stderr, contains('already runs from /etc/node.yaml'));
+      },
+    );
+
+    test('no service installed and no flags: says so', () async {
+      final r = await omnyshell(['config', 'generate', 'node']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('not installed'));
     });
   });
 

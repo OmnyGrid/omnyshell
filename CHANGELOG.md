@@ -1,3 +1,39 @@
+## 1.72.0
+
+### Added
+
+- **`omnyshell config generate <hub|node>`** (alias `import`) writes the
+  configuration file from the current settings. They come from the
+  installed service's recorded flags, or from start flags given to the
+  command.
+  - **Tokens:** each goes to a private file beside the config
+    (`node.token`, `hub-<principal>.token`), named with `token_file`.
+    `--inline-tokens` keeps them in the file instead.
+  - **Defaults:** values equal to a built-in default are left out.
+  - **As the service applies them:** a repeated `--label` key keeps its last
+    value, and a node with a token and a key keeps the token. What is left
+    out is noted.
+  - **Preview:** `--dry-run` prints the file with tokens masked.
+  - **Overwriting:** an existing file, or a token file holding another
+    token, is replaced only with `--force`, keeping a `.bak` of each. A
+    failure puts the token files back.
+  - **Switching the service:** `--apply` makes the service run
+    `<role> start --config <file>`, keeping its scope and environment.
+    Without it, the command prints the `service reconfigure` line to run.
+
+### Fixed
+
+- **A `--grant-token` with several roles (`alice:token:admin,ops`) was split
+  at the comma.** It became the grant `alice:token:admin`, and the `ops`
+  role was dropped. One flag is now one grant, with all its roles.
+
+### Changed
+
+- **`--label` no longer splits at commas.** `--label env=prod,tier=web` is
+  now one label, `env` = `prod,tier=web`. Give each label its own flag
+  (`--label env=prod --label tier=web`). Installed services are not
+  affected: they record one flag per label.
+
 ## 1.71.0
 
 ### Added
