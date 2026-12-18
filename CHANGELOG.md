@@ -1,3 +1,46 @@
+## 1.70.2
+
+### Fixed
+
+- **`omnyshell dashboard`, AI tab: saving the form no longer writes
+  defaults into `~/.omnyshell/ai.yaml`.** The form showed the effective
+  values, so submitting it, even unchanged, wrote:
+  - the built-in model and planner model
+  - `maxSteps: 24` and the mode
+  - a model or provider that came from the environment
+
+  Those values then stayed fixed: a later default, or a changed
+  environment variable, no longer applied. Now:
+  - A field holds only what `ai.yaml` sets, including a model the
+    environment overrides.
+  - A field you leave as it was is not written.
+  - When the file sets no provider or mode, the choice starts on
+    `(keep: <value in effect>)`; picking that value saves it to the file.
+  - Blanking Max steps clears it back to the default (it used to keep the
+    old value). `AiConfigIo.write` and `DashboardBackend.aiConfig` take a
+    `maxSteps` of `0` to clear it.
+
+### Changed
+
+- **`omnyshell dashboard`: suggested values in empty fields**, shown
+  dimmed; → fills one in (omnytui 1.1.0). Leaving a field blank means the
+  same as before.
+  - AI config: the default model and planner model for the chosen
+    provider (or the model set in the environment), the model for the
+    executor and explainer, and the default max steps (24).
+  - Add git credential: the host of an HTTPS git mount on the node that
+    has no credential yet (else `github.com`), and the PAT user name for
+    the host (`x-access-token` for GitHub, `oauth2` for GitLab,
+    `x-token-auth` for Bitbucket).
+  - Open tunnel: the node open or selected in the Nodes tab, if online,
+    else the first online node.
+  - Mount: the target `<node>:/srv/<name>`, from the source's name.
+  - Mount detail: Diff suggests the first file that differs, and Resolve
+    the first conflicted file (not for `reclone`, which takes no file).
+- `AiConfigDescription` gains `fileProvider`, `fileModel`, `fileMode` and
+  `maxStepsFromDefault`: what `ai.yaml` itself sets. `AiConfigIo` gains
+  `plannerDefaultFor` and `defaultMaxSteps`.
+
 ## 1.70.1
 
 ### Changed

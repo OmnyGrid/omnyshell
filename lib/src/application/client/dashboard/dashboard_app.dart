@@ -11,8 +11,8 @@ import '../../../shared/errors/omnyshell_exception.dart'
     show HubTooOldException;
 import '../../../domain/entities/tunnel_info.dart';
 import '../../ai/agent_mode.dart';
-import '../../ai/ai_config.dart' show AiProviderKind;
-import '../../ai/ai_config_io.dart' show AiConfigDescription;
+import '../../ai/ai_config.dart' show AiProviderKind, defaultModelFor;
+import '../../ai/ai_config_io.dart' show AiConfigDescription, AiConfigIo;
 import '../../../shared/utils/progress_bar.dart' show formatFileDiff;
 import '../../../version.dart' show omnyShellVersion;
 import '../../../protocol/control_message.dart' show DriveCredentialEntry;
@@ -1030,18 +1030,65 @@ class DashboardApp {
     return _credentials[_credSel.clamp(0, _maxIndex(_credentials.length))];
   }
 
+  /// The git host to suggest for a new credential on [nodeId]: the host of
+  /// an HTTPS git mount on that node with no credential yet, else
+  /// `github.com` unless it has one already.
+  String? _suggestCredentialHost(String nodeId) {
+    final stored = {for (final c in _credentials) c.host.toLowerCase()};
+    for (final m in _mounts) {
+      final url = m.gitUrl;
+      if (m.nodeId != nodeId || url == null) continue;
+      // HTTPS only: an SSH remote (`ssh://`, `git@host:…`) takes no PAT.
+      final uri = Uri.tryParse(url);
+      if (uri == null || !const {'http', 'https'}.contains(uri.scheme)) {
+        continue;
+      }
+      final host = uri.host.toLowerCase();
+      if (host.isNotEmpty && !stored.contains(host)) return host;
+    }
+    return stored.contains('github.com') ? null : 'github.com';
+  }
+
+  /// The user name a git host expects with a personal access token:
+  /// `oauth2` for GitLab, `x-token-auth` for Bitbucket, `x-access-token`
+  /// for GitHub; `null` for other hosts.
+  static String? _patUsernameFor(String host) {
+    final lower = host.toLowerCase();
+    if (lower.contains('gitlab')) return 'oauth2';
+    if (lower.contains('bitbucket')) return 'x-token-auth';
+    if (lower.contains('github')) return 'x-access-token';
+    return null;
+  }
+
   void _openCredentialForm() {
     final node = _currentNode;
     if (node == null) return;
+    // Filled below; the Username suggestion reads the Host and the toggle.
+    final fields = <FormField>[];
+    fields.addAll([
+      FormField.text(
+        'Host (e.g. github.com)',
+        suggest: () => _suggestCredentialHost(node.id.value),
+      ),
+      FormField.toggle('Use username + password'),
+      FormField.secret('PAT / password'),
+      FormField.text(
+        'Username (for user/pass, or PAT user)',
+        // A PAT's user name depends on the host; a user/password login's
+        // is the user's own, so nothing is suggested for it.
+        suggest: () => fields[1].isOn
+            ? null
+            : _patUsernameFor(
+                fields[0].value.trim().isEmpty
+                    ? fields[0].suggestion ?? ''
+                    : fields[0].value,
+              ),
+      ),
+    ]);
     _form = Form(
       title: 'Add git credential on ${node.id.value}',
       hint: 'Tab move · Space toggle · Enter submit · Esc cancel',
-      fields: [
-        FormField.text('Host (e.g. github.com)'),
-        FormField.toggle('Use username + password'),
-        FormField.secret('PAT / password'),
-        FormField.text('Username (for user/pass, or PAT user)'),
-      ],
+      fields: fields,
       onSubmit: (f) async {
         final host = f[0].value.trim();
         final userpass = f[1].isOn;
@@ -1158,20 +1205,40 @@ class DashboardApp {
     }
   }
 
+  /// The node to suggest in a form: the one open in the Nodes tab, else the
+  /// one selected in its list, else the first node; online ones only, since
+  /// a tunnel or mount on an offline node fails.
+  String? _suggestNodeId() {
+    final selected = _nodes.isEmpty
+        ? null
+        : _nodes[_nodeSel.clamp(0, _maxIndex(_nodes.length))];
+    for (final node in [?_currentNode, ?selected, ..._nodes]) {
+      if (node.online) return node.id.value;
+    }
+    return null;
+  }
+
   void _openTunnelForm() {
+    // Filled below; the Node suggestion reads the Local toggle.
+    final fields = <FormField>[];
     _form = Form(
       title: 'Open tunnel',
       hint: 'Tab move · Space toggle · Enter submit · Esc cancel',
-      fields: [
-        FormField.toggle('Local (this machine)'),
-        FormField.text('Node'),
-        FormField.text('Target port'),
-        FormField.text('Public port (optional)'),
-        FormField.toggle('Secure (TLS)'),
-        FormField.toggle('HTTP headers'),
-        FormField.toggle('HTTP cache'),
-        FormField.toggle('Cache private'),
-      ],
+      fields: fields
+        ..addAll([
+          FormField.toggle('Local (this machine)'),
+          FormField.text(
+            'Node',
+            // A local tunnel names no node.
+            suggest: () => fields.first.isOn ? null : _suggestNodeId(),
+          ),
+          FormField.text('Target port'),
+          FormField.text('Public port (optional)'),
+          FormField.toggle('Secure (TLS)'),
+          FormField.toggle('HTTP headers'),
+          FormField.toggle('HTTP cache'),
+          FormField.toggle('Cache private'),
+        ]),
       onSubmit: (f) async {
         final local = f[0].isOn;
         final node = f[1].value.trim();
@@ -1326,18 +1393,46 @@ class DashboardApp {
     }
   }
 
+  /// The name a mount of [source] gets when none is given: the last path
+  /// segment of the local directory or git URL, without `.git`.
+  /// Empty when there is no usable name (`.`, `~`, a drive root such as
+  /// `C:\`), so nothing is suggested.
+  static String _sourceName(String source) {
+    final path = source
+        .split(RegExp('[?#]'))
+        .first // a URL's query or fragment is not part of the name
+        .replaceAll('\\', '/')
+        .replaceFirst(RegExp(r'^[A-Za-z]:(/|$)'), '/'); // a drive letter
+    final segments = path
+        .split(RegExp('[/:]'))
+        .where((s) => s.isNotEmpty && s != '.' && s != '..' && s != '~');
+    final last = segments.isEmpty ? '' : segments.last;
+    return last.endsWith('.git') ? last.substring(0, last.length - 4) : last;
+  }
+
   void _openMountForm() {
+    // Filled below; the Target suggestion reads the source as it is typed.
+    final fields = <FormField>[];
     _form = Form(
       title: 'Mount',
       hint: 'Tab move · Space toggle · Enter submit · Esc cancel',
-      fields: [
-        FormField.toggle('Git source'),
-        FormField.text('Local dir / git URL'),
-        FormField.text('Target (node:/remote/path)'),
-        FormField.text('Name (optional)'),
-        FormField.text('Branch (git, optional)'),
-        FormField.toggle('Read-write'),
-      ],
+      fields: fields
+        ..addAll([
+          FormField.toggle('Git source'),
+          FormField.text('Local dir / git URL'),
+          FormField.text(
+            'Target (node:/remote/path)',
+            // `<node>:/srv/<name>`, the layout the README's examples use.
+            suggest: () {
+              final node = _suggestNodeId();
+              final name = _sourceName(fields[1].value.trim());
+              return node == null || name.isEmpty ? null : '$node:/srv/$name';
+            },
+          ),
+          FormField.text('Name (optional)'),
+          FormField.text('Branch (git, optional)'),
+          FormField.toggle('Read-write'),
+        ]),
       onSubmit: (f) async {
         final git = f[0].isOn;
         final source = f[1].value.trim();
@@ -1476,7 +1571,21 @@ class DashboardApp {
     _form = Form(
       title: 'Diff file',
       hint: 'Enter submit · Esc cancel',
-      fields: [FormField.text('File path (relative to mount)')],
+      fields: [
+        FormField.text(
+          'File path (relative to mount)',
+          // The first file the mount detail lists as differing.
+          suggest: () {
+            final c = _mountChanges;
+            if (c == null) return null;
+            return [
+              ...c.conflicts,
+              ...c.localOnly,
+              ...c.remoteOnly,
+            ].firstOrNull;
+          },
+        ),
+      ],
       onSubmit: (f) async {
         final path = f[0].value.trim();
         if (path.isEmpty) {
@@ -1502,17 +1611,27 @@ class DashboardApp {
   void _openResolveForm() {
     final m = _currentMount;
     if (m == null) return;
+    // Filled below; the path suggestion reads the strategy.
+    final fields = <FormField>[];
     _form = Form(
       title: 'Resolve conflict',
       hint: 'Space/←→ cycle strategy · Enter submit · Esc cancel',
-      fields: [
-        FormField.choice('Strategy', const [
-          'accept-local',
-          'accept-origin',
-          'reclone',
+      fields: fields
+        ..addAll([
+          FormField.choice('Strategy', const [
+            'accept-local',
+            'accept-origin',
+            'reclone',
+          ]),
+          FormField.text(
+            'File path (optional)',
+            // The first conflicted file; blank still resolves the whole
+            // mount. None for reclone, which cannot target a single file.
+            suggest: () => fields.first.value == 'reclone'
+                ? null
+                : _mountChanges?.conflicts.firstOrNull,
+          ),
         ]),
-        FormField.text('File path (optional)'),
-      ],
       onSubmit: (f) async {
         final strategy = f[0].value;
         final path = f[1].value.trim();
@@ -1627,33 +1746,100 @@ class DashboardApp {
     }
   }
 
+  /// The AI config form. Its fields show only what `ai.yaml` itself sets: a
+  /// built-in default or an environment value is offered as a suggestion
+  /// (→ fills it in), or as a choice's "(keep: …)" entry, instead, and a
+  /// field left as it was is not written. So opening the form and
+  /// submitting it unchanged never copies a default (which a later release
+  /// may change) or an env var into the file. Blanking a field clears its
+  /// key, back to the default.
   void _openAiForm() {
     final d = _aiDesc;
+    // Filled below; the suggestions read it live as the user edits.
+    final fields = <FormField>[];
+
+    /// The provider the form currently names: the choice, or for "(keep)"
+    /// the resolved one.
+    AiProviderKind? provider() =>
+        AiProviderKind.tryParse(fields.first.value) ?? d?.provider;
+
+    /// The model the Model field resolves to: what it holds, else its
+    /// suggestion (the executor and explainer default to it).
+    String? model() {
+      final typed = fields[1].value.trim();
+      return typed.isNotEmpty ? typed : fields[1].suggestion;
+    }
+
+    // A choice `ai.yaml` does not set starts on its "(keep…)" entry, which
+    // names the value in effect (from the environment, or the default):
+    // picking that value explicitly then counts as a change, so it can be
+    // written into the file.
+    final keepProvider = d?.provider == null
+        ? '(keep)'
+        : '(keep: ${d!.provider!.wireName})';
+    final keepMode = d == null ? '(keep)' : '(keep: ${d.mode.wireName})';
+
+    fields.addAll([
+      FormField.choice('Provider', [
+        keepProvider,
+        'anthropic',
+        'openai',
+        'gemini',
+      ], value: d?.fileProvider?.wireName ?? keepProvider),
+      FormField.text(
+        'Model',
+        // The file's own model, even when the environment overrides it.
+        value: d?.fileModel ?? '',
+        // From the environment: shown, not copied into the file.
+        suggest: () => d != null && d.modelFromEnv
+            ? d.model
+            : switch (provider()) {
+                final p? => defaultModelFor(p),
+                null => null,
+              },
+      ),
+      FormField.text(
+        'Planner model',
+        value: d == null || d.plannerFromDefault ? '' : d.plannerModel ?? '',
+        suggest: () => switch (provider()) {
+          final p? => AiConfigIo.plannerDefaultFor(p),
+          null => null,
+        },
+      ),
+      FormField.text(
+        'Executor model',
+        value: d?.executorModel ?? '',
+        suggest: model,
+      ),
+      FormField.text(
+        'Explainer model',
+        value: d?.explainerModel ?? '',
+        suggest: model,
+      ),
+      FormField.secret('API key'),
+      FormField.choice('Mode', [
+        keepMode,
+        'standard',
+        'plan',
+        'auto',
+      ], value: d?.fileMode?.wireName ?? keepMode),
+      FormField.text('Language', value: d?.language ?? ''),
+      FormField.text('Base URL', value: d?.baseUrl ?? ''),
+      FormField.text(
+        'Max steps',
+        value: d == null || d.maxStepsFromDefault ? '' : '${d.maxSteps}',
+        suggest: () => '${AiConfigIo.defaultMaxSteps}',
+      ),
+    ]);
+    // What each field showed when the form opened: an unchanged field is
+    // left alone in `ai.yaml`.
+    final initial = [for (final field in fields) field.value];
     _form = Form(
       title: 'AI config',
       hint: 'Space/←→ cycle · Enter submit · Esc cancel · blank key = keep',
-      fields: [
-        FormField.choice('Provider', const [
-          '(keep)',
-          'anthropic',
-          'openai',
-          'gemini',
-        ], value: d?.provider?.wireName),
-        FormField.text('Model', value: d?.model ?? ''),
-        FormField.text('Planner model', value: d?.plannerModel ?? ''),
-        FormField.text('Executor model', value: d?.executorModel ?? ''),
-        FormField.text('Explainer model', value: d?.explainerModel ?? ''),
-        FormField.secret('API key'),
-        FormField.choice('Mode', const [
-          'standard',
-          'plan',
-          'auto',
-        ], value: d?.mode.wireName),
-        FormField.text('Language', value: d?.language ?? ''),
-        FormField.text('Base URL', value: d?.baseUrl ?? ''),
-        FormField.text('Max steps', value: '${d?.maxSteps ?? ''}'),
-      ],
+      fields: fields,
       onSubmit: (f) async {
+        bool changed(int i) => f[i].value != initial[i];
         // Empty / "default" / "off" / "none" clears a field back to its default;
         // a non-empty value sets it. The API key is special: a blank key leaves
         // the stored key untouched (never printed, so never editable in place).
@@ -1668,31 +1854,40 @@ class DashboardApp {
               : t;
         }
 
+        /// [clr] of field [i] when it was changed, else `null` (untouched).
+        String? edited(int i) => changed(i) ? clr(f[i].value) : null;
+
         int? maxSteps;
-        final maxRaw = f[9].value.trim();
-        if (maxRaw.isNotEmpty) {
-          maxSteps = int.tryParse(maxRaw);
-          if (maxSteps == null || maxSteps <= 0) {
-            _setMessage('Max steps must be a positive integer.', isError: true);
-            return false;
+        if (edited(9) case final maxRaw?) {
+          // Cleared (blank, "default", …): 0 removes the key, back to the
+          // built-in default.
+          if (maxRaw.isEmpty) {
+            maxSteps = 0;
+          } else {
+            maxSteps = int.tryParse(maxRaw);
+            if (maxSteps == null || maxSteps <= 0) {
+              _setMessage(
+                'Max steps must be a positive integer.',
+                isError: true,
+              );
+              return false;
+            }
           }
         }
-        final providerRaw = f[0].value;
         final keyRaw = f[5].value.trim();
         _setBusy('Saving AI config…');
         try {
           await _backend.aiConfig(
-            provider: providerRaw == '(keep)'
-                ? null
-                : AiProviderKind.tryParse(providerRaw),
-            model: clr(f[1].value),
-            plannerModel: clr(f[2].value),
-            executorModel: clr(f[3].value),
-            explainerModel: clr(f[4].value),
+            // A "(keep…)" entry parses to null: untouched.
+            provider: changed(0) ? AiProviderKind.tryParse(f[0].value) : null,
+            model: edited(1),
+            plannerModel: edited(2),
+            executorModel: edited(3),
+            explainerModel: edited(4),
             apiKey: keyRaw.isEmpty ? null : keyRaw,
-            mode: AgentMode.tryParse(f[6].value),
-            language: clr(f[7].value),
-            baseUrl: clr(f[8].value),
+            mode: changed(6) ? AgentMode.tryParse(f[6].value) : null,
+            language: edited(7),
+            baseUrl: edited(8),
             maxSteps: maxSteps,
           );
           _setMessage('AI config saved.');

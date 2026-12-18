@@ -420,9 +420,22 @@ class FakeDashboardBackend implements DashboardBackend {
     String? baseUrl,
     int? maxSteps,
   }) async {
+    // Every argument, so a test can tell "untouched" (-) from "cleared"
+    // (an empty string, or a max steps of 0).
     calls.add(
-      'aiConfig:${provider?.wireName ?? '-'}:${model ?? '-'}:'
-      '${apiKey == null ? '-' : 'key'}:${mode?.wireName ?? '-'}',
+      [
+        'aiConfig',
+        provider?.wireName,
+        model,
+        plannerModel,
+        executorModel,
+        explainerModel,
+        if (apiKey == null) null else 'key',
+        mode?.wireName,
+        language,
+        baseUrl,
+        maxSteps,
+      ].map((v) => v == null ? '-' : '$v').join(':'),
     );
   }
 
@@ -541,25 +554,39 @@ AiConfigDescription aiDesc({
   AiProviderKind? provider = AiProviderKind.anthropic,
   String? model = 'claude-opus-4-8',
   bool keySet = true,
+  AiProviderKind? fileProvider,
+  AgentMode? fileMode,
+  String? language,
+  bool modelFromEnv = false,
+  bool modelFromDefault = false,
+  String? plannerModel,
+  bool plannerFromDefault = false,
+  int maxSteps = 40,
+  bool maxStepsFromDefault = false,
 }) => AiConfigDescription(
   path: '/home/alice/.omnyshell/ai.yaml',
   fileExists: true,
   provider: provider,
   providerFromEnv: false,
   model: model,
-  modelFromEnv: false,
-  modelFromDefault: false,
-  plannerModel: null,
-  plannerFromDefault: false,
+  modelFromEnv: modelFromEnv,
+  modelFromDefault: modelFromDefault,
+  plannerModel: plannerModel,
+  plannerFromDefault: plannerFromDefault,
   executorModel: null,
   explainerModel: null,
-  mode: AgentMode.standard,
-  language: null,
+  mode: fileMode ?? AgentMode.standard,
+  language: language,
   baseUrl: null,
-  maxSteps: 40,
+  maxSteps: maxSteps,
+  maxStepsFromDefault: maxStepsFromDefault,
   keySet: keySet,
   keyFromEnv: false,
   keyEnvVar: 'ANTHROPIC_API_KEY',
+  fileProvider: fileProvider,
+  // The model is the file's unless it is the default or the environment's.
+  fileModel: modelFromDefault || modelFromEnv ? null : model,
+  fileMode: fileMode,
 );
 
 const enter = [13];
@@ -2272,6 +2299,199 @@ void main() {
     });
   });
 
+  group('form suggestions', () {
+    /// Sends [keys] (strings typed, lists raw), pumping after each; pumps
+    /// first too, so a just-started app is listening.
+    Future<void> send(FakeTerminal term, List<Object> keys) async {
+      await pump();
+      for (final key in keys) {
+        term.send(key is String ? key.codeUnits : key as List<int>);
+        await pump();
+      }
+    }
+
+    test('AI form: defaults are suggested, never written unchanged', () async {
+      final term = FakeTerminal();
+      final backend = connectedBackend()
+        ..aiDescription = aiDesc(
+          model: 'claude-haiku-4-5',
+          modelFromDefault: true,
+          plannerModel: 'claude-sonnet-4-6',
+          plannerFromDefault: true,
+          maxSteps: 24,
+          maxStepsFromDefault: true,
+        );
+      final running = _app(term, backend).run();
+      await send(term, [enter, '4', 'e']); // connect, AI tab, edit
+      var text = frameText(term.lastFrame);
+      // The provider is not in the file: its "(keep…)" entry names it.
+      expect(text, contains('(keep: anthropic)'));
+      // The built-in defaults show as suggestions in empty fields.
+      expect(text, contains('claude-haiku-4-5'));
+      expect(text, contains('claude-sonnet-4-6'));
+      await send(term, [end, up]); // Max steps
+      expect(frameText(term.lastFrame), contains('▏24'));
+
+      // They follow the provider.
+      await send(term, [home, right, right]); // (keep) → anthropic → openai
+      text = frameText(term.lastFrame);
+      expect(text, contains('gpt-4.1-mini'));
+      expect(text, contains('gpt-5.4-mini'));
+
+      // → takes the model's; only the changed fields are written.
+      await send(term, [down, right]);
+      expect(frameText(term.lastFrame), contains('gpt-4.1-mini▏'));
+      await send(term, [end, enter]);
+      expect(
+        backend.calls,
+        contains('aiConfig:openai:gpt-4.1-mini:-:-:-:-:-:-:-:-'),
+      );
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('AI form: the provider and mode in effect can be pinned', () async {
+      final term = FakeTerminal();
+      // Neither is in the file: the provider is inferred, the mode default.
+      final backend = connectedBackend()..aiDescription = aiDesc();
+      final running = _app(term, backend).run();
+      await send(term, [enter, '4', 'e']);
+      expect(frameText(term.lastFrame), contains('(keep: standard)'));
+      await send(term, [right]); // (keep: anthropic) → anthropic
+      await send(term, [for (var i = 0; i < 6; i++) down, right]); // Mode
+      await send(term, [end, enter]);
+      expect(
+        backend.calls,
+        contains('aiConfig:anthropic:-:-:-:-:-:standard:-:-:-'),
+      );
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('AI form: blanking a field clears it, max steps too', () async {
+      final term = FakeTerminal();
+      final backend = connectedBackend()
+        ..aiDescription = aiDesc(language: 'pt', maxSteps: 40);
+      final running = _app(term, backend).run();
+      await send(term, [enter, '4', 'e']);
+      final clear = [for (var i = 0; i < 20; i++) backspace];
+      await send(term, [down, ...clear]); // Model
+      await send(term, [for (var i = 0; i < 6; i++) down, ...clear]); // Lang.
+      await send(term, [down, down, ...clear]); // Max steps
+      // A cleared field shows the default it falls back to.
+      expect(frameText(term.lastFrame), contains('▏24'));
+      await send(term, [end, enter]);
+      // '' clears model and language; 0 clears max steps.
+      expect(backend.calls, contains('aiConfig:-::-:-:-:-:-::-:0'));
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('git credential: host from a git mount, PAT user by host', () async {
+      final term = FakeTerminal();
+      final backend = connectedBackend()
+        ..mounts = [mountRecord('web-01-repo', git: true)]
+        ..gitCredentials = const [
+          DriveCredentialEntry(host: 'github.com', description: 'PAT'),
+        ];
+      final running = _app(term, backend).run();
+      // Connect, visit Drive (loads the mounts), back to the node's
+      // credentials, add.
+      await send(term, [enter, '3', '1', enter, 'c', 'a']);
+      expect(frameText(term.lastFrame), contains('Add git credential'));
+      // The git mount's host, which has no credential yet.
+      expect(frameText(term.lastFrame), contains('▏example.com'));
+
+      await send(term, ['gitlab.com', down, down, 'tok', down]);
+      expect(frameText(term.lastFrame), contains('▏oauth2'));
+      // A user/password login's user name is the user's own.
+      await send(term, [up, up, ' ', down, down]);
+      expect(frameText(term.lastFrame), isNot(contains('oauth2')));
+      await send(term, [up, up, ' ', down, down, right]);
+      await send(term, [end, enter]);
+      expect(backend.calls, contains('addGitCredential:web-01:gitlab.com:pat'));
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('tunnel node and mount target follow the selected node', () async {
+      final term = FakeTerminal();
+      final backend = connectedBackend();
+      final running = _app(term, backend).run();
+      await send(term, [enter, '2', 'o', down]); // Tunnels, open form, Node
+      expect(frameText(term.lastFrame), contains('Open tunnel'));
+      expect(frameText(term.lastFrame), contains('▏web-01'));
+      await send(term, [up, ' ', down]); // Local: no node to suggest
+      expect(frameText(term.lastFrame), isNot(contains('▏web-01')));
+      await pressEscape(term);
+
+      await send(term, ['3', 'm', down]); // Drive, mount form, source
+      await send(term, ['https://github.com/acme/app.git', down]);
+      expect(frameText(term.lastFrame), contains('▏web-01:/srv/app'));
+      // No usable name, no target: a home dir, a drive root.
+      for (final source in ['~', r'C:\']) {
+        await send(term, [up, for (var i = 0; i < 40; i++) backspace]);
+        await send(term, [source, down]);
+        expect(
+          frameText(term.lastFrame),
+          isNot(contains('▏web-01:/srv/')),
+          reason: source,
+        );
+      }
+      await pressEscape(term);
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('mount diff and resolve suggest the changed files', () async {
+      final term = FakeTerminal();
+      final backend = connectedBackend()
+        ..mounts = [mountRecord('web-01-app')]
+        ..changes = DriveChanges(
+          conflicts: const ['lib/a.dart'],
+          localOnly: const ['lib/b.dart'],
+        );
+      final running = _app(term, backend).run();
+      await send(term, [enter, '3', enter, 'D']); // mount detail, Diff
+      expect(frameText(term.lastFrame), contains('▏lib/a.dart'));
+      await send(term, [right, enter, enter]); // accept, Submit, submit
+      expect(backend.calls, contains('diffFile:web-01-app:lib/a.dart'));
+      await send(term, ['q', 'x', down]); // close the pager, Resolve, path
+      expect(frameText(term.lastFrame), contains('▏lib/a.dart'));
+      // reclone cannot target a file: nothing suggested.
+      await send(term, [up, right, right, down]);
+      expect(frameText(term.lastFrame), isNot(contains('▏lib/a.dart')));
+      await send(term, [up, left, left, down, right]); // accept-local, →
+      await send(term, [end, enter]);
+      expect(
+        backend.calls,
+        contains('resolveFile:web-01-app:lib/a.dart:accept-local'),
+      );
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('an offline node is never suggested', () async {
+      final term = FakeTerminal();
+      final backend = connectedBackend()
+        ..nodes = [node('db-02', online: false), node('web-01')];
+      final running = _app(term, backend).run();
+      // The offline db-02 is selected in the list; web-01 is suggested.
+      await send(term, [enter, '2', 'o', down]);
+      expect(frameText(term.lastFrame), contains('▏web-01'));
+      await pressEscape(term);
+
+      term.send(ctrlQ);
+      await running;
+    });
+  });
+
   test('ai tab renders config, test shows a report, edit saves', () async {
     final term = FakeTerminal();
     final backend = connectedBackend()
@@ -2305,16 +2525,14 @@ void main() {
     term.send('e'.codeUnits); // edit form
     await pump();
     expect(frameText(term.lastFrame), contains('AI config'));
-    // Walk to the Submit row (10 fields) and submit with prefilled values.
+    // Walk to the Submit row (10 fields) and submit with prefilled values:
+    // nothing was changed, so nothing is written.
     for (var i = 0; i < 11; i++) {
       term.send(enter);
       await pump();
     }
 
-    expect(
-      backend.calls,
-      contains('aiConfig:anthropic:claude-opus-4-8:-:standard'),
-    );
+    expect(backend.calls, contains('aiConfig:-:-:-:-:-:-:-:-:-:-'));
 
     term.send(ctrlQ);
     await running;
