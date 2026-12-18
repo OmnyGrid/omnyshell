@@ -1030,15 +1030,20 @@ class DashboardApp {
     return _credentials[_credSel.clamp(0, _maxIndex(_credentials.length))];
   }
 
-  /// The git host to suggest for a new credential on [nodeId]: the host of a
-  /// git mount on that node with no credential yet, else `github.com` unless
-  /// it has one already.
+  /// The git host to suggest for a new credential on [nodeId]: the host of
+  /// an HTTPS git mount on that node with no credential yet, else
+  /// `github.com` unless it has one already.
   String? _suggestCredentialHost(String nodeId) {
     final stored = {for (final c in _credentials) c.host.toLowerCase()};
     for (final m in _mounts) {
       final url = m.gitUrl;
       if (m.nodeId != nodeId || url == null) continue;
-      final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+      // HTTPS only: an SSH remote (`ssh://`, `git@host:…`) takes no PAT.
+      final uri = Uri.tryParse(url);
+      if (uri == null || !const {'http', 'https'}.contains(uri.scheme)) {
+        continue;
+      }
+      final host = uri.host.toLowerCase();
       if (host.isNotEmpty && !stored.contains(host)) return host;
     }
     return stored.contains('github.com') ? null : 'github.com';
@@ -1201,11 +1206,14 @@ class DashboardApp {
   }
 
   /// The node to suggest in a form: the one open in the Nodes tab, else the
-  /// one selected in its list, else the only online node.
+  /// one selected in its list, else the first node; online ones only, since
+  /// a tunnel or mount on an offline node fails.
   String? _suggestNodeId() {
-    if (_currentNode case final node?) return node.id.value;
-    if (_nodes.isNotEmpty) {
-      return _nodes[_nodeSel.clamp(0, _maxIndex(_nodes.length))].id.value;
+    final selected = _nodes.isEmpty
+        ? null
+        : _nodes[_nodeSel.clamp(0, _maxIndex(_nodes.length))];
+    for (final node in [?_currentNode, ?selected, ..._nodes]) {
+      if (node.online) return node.id.value;
     }
     return null;
   }
@@ -1387,11 +1395,17 @@ class DashboardApp {
 
   /// The name a mount of [source] gets when none is given: the last path
   /// segment of the local directory or git URL, without `.git`.
+  /// Empty when there is no usable name (`.`, `~`, a drive root such as
+  /// `C:\`), so nothing is suggested.
   static String _sourceName(String source) {
-    final segments = source
+    final path = source
+        .split(RegExp('[?#]'))
+        .first // a URL's query or fragment is not part of the name
         .replaceAll('\\', '/')
+        .replaceFirst(RegExp(r'^[A-Za-z]:(/|$)'), '/'); // a drive letter
+    final segments = path
         .split(RegExp('[/:]'))
-        .where((s) => s.isNotEmpty && s != '.' && s != '..');
+        .where((s) => s.isNotEmpty && s != '.' && s != '..' && s != '~');
     final last = segments.isEmpty ? '' : segments.last;
     return last.endsWith('.git') ? last.substring(0, last.length - 4) : last;
   }
@@ -1597,21 +1611,27 @@ class DashboardApp {
   void _openResolveForm() {
     final m = _currentMount;
     if (m == null) return;
+    // Filled below; the path suggestion reads the strategy.
+    final fields = <FormField>[];
     _form = Form(
       title: 'Resolve conflict',
       hint: 'Space/←→ cycle strategy · Enter submit · Esc cancel',
-      fields: [
-        FormField.choice('Strategy', const [
-          'accept-local',
-          'accept-origin',
-          'reclone',
+      fields: fields
+        ..addAll([
+          FormField.choice('Strategy', const [
+            'accept-local',
+            'accept-origin',
+            'reclone',
+          ]),
+          FormField.text(
+            'File path (optional)',
+            // The first conflicted file; blank still resolves the whole
+            // mount. None for reclone, which cannot target a single file.
+            suggest: () => fields.first.value == 'reclone'
+                ? null
+                : _mountChanges?.conflicts.firstOrNull,
+          ),
         ]),
-        FormField.text(
-          'File path (optional)',
-          // The first conflicted file; blank still resolves the whole mount.
-          suggest: () => _mountChanges?.conflicts.firstOrNull,
-        ),
-      ],
       onSubmit: (f) async {
         final strategy = f[0].value;
         final path = f[1].value.trim();
@@ -1728,9 +1748,11 @@ class DashboardApp {
 
   /// The AI config form. Its fields show only what `ai.yaml` itself sets: a
   /// built-in default or an environment value is offered as a suggestion
-  /// (→ fills it in) instead, and a field left as it was is not written. So
-  /// opening the form and submitting it unchanged never copies a default
-  /// (which a later release may change) or an env var into the file.
+  /// (→ fills it in), or as a choice's "(keep: …)" entry, instead, and a
+  /// field left as it was is not written. So opening the form and
+  /// submitting it unchanged never copies a default (which a later release
+  /// may change) or an env var into the file. Blanking a field clears its
+  /// key, back to the default.
   void _openAiForm() {
     final d = _aiDesc;
     // Filled below; the suggestions read it live as the user edits.
@@ -1748,18 +1770,26 @@ class DashboardApp {
       return typed.isNotEmpty ? typed : fields[1].suggestion;
     }
 
+    // A choice `ai.yaml` does not set starts on its "(keep…)" entry, which
+    // names the value in effect (from the environment, or the default):
+    // picking that value explicitly then counts as a change, so it can be
+    // written into the file.
+    final keepProvider = d?.provider == null
+        ? '(keep)'
+        : '(keep: ${d!.provider!.wireName})';
+    final keepMode = d == null ? '(keep)' : '(keep: ${d.mode.wireName})';
+
     fields.addAll([
-      FormField.choice('Provider', const [
-        '(keep)',
+      FormField.choice('Provider', [
+        keepProvider,
         'anthropic',
         'openai',
         'gemini',
-      ], value: d?.provider?.wireName),
+      ], value: d?.fileProvider?.wireName ?? keepProvider),
       FormField.text(
         'Model',
-        value: d == null || d.modelFromDefault || d.modelFromEnv
-            ? ''
-            : d.model ?? '',
+        // The file's own model, even when the environment overrides it.
+        value: d?.fileModel ?? '',
         // From the environment: shown, not copied into the file.
         suggest: () => d != null && d.modelFromEnv
             ? d.model
@@ -1787,11 +1817,12 @@ class DashboardApp {
         suggest: model,
       ),
       FormField.secret('API key'),
-      FormField.choice('Mode', const [
+      FormField.choice('Mode', [
+        keepMode,
         'standard',
         'plan',
         'auto',
-      ], value: d?.mode.wireName),
+      ], value: d?.fileMode?.wireName ?? keepMode),
       FormField.text('Language', value: d?.language ?? ''),
       FormField.text('Base URL', value: d?.baseUrl ?? ''),
       FormField.text(
@@ -1827,22 +1858,28 @@ class DashboardApp {
         String? edited(int i) => changed(i) ? clr(f[i].value) : null;
 
         int? maxSteps;
-        final maxRaw = f[9].value.trim();
-        if (changed(9) && maxRaw.isNotEmpty) {
-          maxSteps = int.tryParse(maxRaw);
-          if (maxSteps == null || maxSteps <= 0) {
-            _setMessage('Max steps must be a positive integer.', isError: true);
-            return false;
+        if (edited(9) case final maxRaw?) {
+          // Cleared (blank, "default", …): 0 removes the key, back to the
+          // built-in default.
+          if (maxRaw.isEmpty) {
+            maxSteps = 0;
+          } else {
+            maxSteps = int.tryParse(maxRaw);
+            if (maxSteps == null || maxSteps <= 0) {
+              _setMessage(
+                'Max steps must be a positive integer.',
+                isError: true,
+              );
+              return false;
+            }
           }
         }
-        final providerRaw = f[0].value;
         final keyRaw = f[5].value.trim();
         _setBusy('Saving AI config…');
         try {
           await _backend.aiConfig(
-            provider: providerRaw == '(keep)' || !changed(0)
-                ? null
-                : AiProviderKind.tryParse(providerRaw),
+            // A "(keep…)" entry parses to null: untouched.
+            provider: changed(0) ? AiProviderKind.tryParse(f[0].value) : null,
             model: edited(1),
             plannerModel: edited(2),
             executorModel: edited(3),

@@ -31,7 +31,22 @@ class AiConfigDescription {
     required this.keyFromEnv,
     required this.keyEnvVar,
     this.maxStepsFromDefault = false,
+    this.fileProvider,
+    this.fileModel,
+    this.fileMode,
   });
+
+  /// The provider `ai.yaml` itself sets, or `null` ([provider] may still
+  /// come from the environment or be inferred from an API-key variable).
+  final AiProviderKind? fileProvider;
+
+  /// The model `ai.yaml` itself sets, or `null` ([model] may be the
+  /// environment's or the built-in default).
+  final String? fileModel;
+
+  /// The mode `ai.yaml` itself sets, or `null` ([mode] is then the built-in
+  /// default).
+  final AgentMode? fileMode;
 
   final String path;
   final bool fileExists;
@@ -215,6 +230,9 @@ class AiConfigIo {
       baseUrl: _str(yaml['baseUrl']),
       maxSteps: _int(yaml['maxSteps']) ?? defaultMaxSteps,
       maxStepsFromDefault: _int(yaml['maxSteps']) == null,
+      fileProvider: AiProviderKind.tryParse(yaml['provider'] as String?),
+      fileModel: _str(yaml['model']),
+      fileMode: AgentMode.tryParse(yaml['mode'] as String?),
       keySet: keySet,
       keyFromEnv: keyFromEnv,
       keyEnvVar: keyEnvVar,
@@ -228,7 +246,8 @@ class AiConfigIo {
   /// A `null` value leaves the key untouched. An **empty-string** value clears
   /// the key — it is removed from the file so resolution falls back to the
   /// default (e.g. clearing `model` reverts to the per-provider default;
-  /// clearing `executorModel` reverts to `model`).
+  /// clearing `executorModel` reverts to `model`). A [maxSteps] of `0` or
+  /// less clears that key the same way.
   static void write({
     AiProviderKind? provider,
     String? model,
@@ -256,7 +275,8 @@ class AiConfigIo {
       'mode': mode?.wireName,
       'language': language,
       'baseUrl': baseUrl,
-      'maxSteps': maxSteps,
+      // 0 (never a valid limit) clears it, as '' does for the strings.
+      'maxSteps': maxSteps == null ? null : (maxSteps <= 0 ? '' : maxSteps),
     };
     final updates = <String, Object>{};
     final removals = <String>[];

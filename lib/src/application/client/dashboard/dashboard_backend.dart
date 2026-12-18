@@ -303,7 +303,8 @@ abstract interface class DashboardBackend {
   Future<AiConfigDescription> aiDescribe();
 
   /// Writes AI settings to `~/.omnyshell/ai.yaml`. A non-null empty string
-  /// clears that field back to its default; `null` leaves it untouched.
+  /// (or a [maxSteps] of `0`) clears that field back to its default; `null`
+  /// leaves it untouched.
   Future<void> aiConfig({
     AiProviderKind? provider,
     String? model,

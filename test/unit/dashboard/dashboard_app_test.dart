@@ -420,9 +420,22 @@ class FakeDashboardBackend implements DashboardBackend {
     String? baseUrl,
     int? maxSteps,
   }) async {
+    // Every argument, so a test can tell "untouched" (-) from "cleared"
+    // (an empty string, or a max steps of 0).
     calls.add(
-      'aiConfig:${provider?.wireName ?? '-'}:${model ?? '-'}:'
-      '${apiKey == null ? '-' : 'key'}:${mode?.wireName ?? '-'}',
+      [
+        'aiConfig',
+        provider?.wireName,
+        model,
+        plannerModel,
+        executorModel,
+        explainerModel,
+        if (apiKey == null) null else 'key',
+        mode?.wireName,
+        language,
+        baseUrl,
+        maxSteps,
+      ].map((v) => v == null ? '-' : '$v').join(':'),
     );
   }
 
@@ -541,6 +554,9 @@ AiConfigDescription aiDesc({
   AiProviderKind? provider = AiProviderKind.anthropic,
   String? model = 'claude-opus-4-8',
   bool keySet = true,
+  AiProviderKind? fileProvider,
+  AgentMode? fileMode,
+  String? language,
   bool modelFromEnv = false,
   bool modelFromDefault = false,
   String? plannerModel,
@@ -559,14 +575,18 @@ AiConfigDescription aiDesc({
   plannerFromDefault: plannerFromDefault,
   executorModel: null,
   explainerModel: null,
-  mode: AgentMode.standard,
-  language: null,
+  mode: fileMode ?? AgentMode.standard,
+  language: language,
   baseUrl: null,
   maxSteps: maxSteps,
   maxStepsFromDefault: maxStepsFromDefault,
   keySet: keySet,
   keyFromEnv: false,
   keyEnvVar: 'ANTHROPIC_API_KEY',
+  fileProvider: fileProvider,
+  // The model is the file's unless it is the default or the environment's.
+  fileModel: modelFromDefault || modelFromEnv ? null : model,
+  fileMode: fileMode,
 );
 
 const enter = [13];
@@ -2304,13 +2324,16 @@ void main() {
       final running = _app(term, backend).run();
       await send(term, [enter, '4', 'e']); // connect, AI tab, edit
       var text = frameText(term.lastFrame);
+      // The provider is not in the file: its "(keep…)" entry names it.
+      expect(text, contains('(keep: anthropic)'));
       // The built-in defaults show as suggestions in empty fields.
       expect(text, contains('claude-haiku-4-5'));
       expect(text, contains('claude-sonnet-4-6'));
-      expect(text, contains(' 24'));
+      await send(term, [end, up]); // Max steps
+      expect(frameText(term.lastFrame), contains('▏24'));
 
       // They follow the provider.
-      await send(term, [right]); // anthropic → openai
+      await send(term, [home, right, right]); // (keep) → anthropic → openai
       text = frameText(term.lastFrame);
       expect(text, contains('gpt-4.1-mini'));
       expect(text, contains('gpt-5.4-mini'));
@@ -2319,7 +2342,49 @@ void main() {
       await send(term, [down, right]);
       expect(frameText(term.lastFrame), contains('gpt-4.1-mini▏'));
       await send(term, [end, enter]);
-      expect(backend.calls, contains('aiConfig:openai:gpt-4.1-mini:-:-'));
+      expect(
+        backend.calls,
+        contains('aiConfig:openai:gpt-4.1-mini:-:-:-:-:-:-:-:-'),
+      );
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('AI form: the provider and mode in effect can be pinned', () async {
+      final term = FakeTerminal();
+      // Neither is in the file: the provider is inferred, the mode default.
+      final backend = connectedBackend()..aiDescription = aiDesc();
+      final running = _app(term, backend).run();
+      await send(term, [enter, '4', 'e']);
+      expect(frameText(term.lastFrame), contains('(keep: standard)'));
+      await send(term, [right]); // (keep: anthropic) → anthropic
+      await send(term, [for (var i = 0; i < 6; i++) down, right]); // Mode
+      await send(term, [end, enter]);
+      expect(
+        backend.calls,
+        contains('aiConfig:anthropic:-:-:-:-:-:standard:-:-:-'),
+      );
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('AI form: blanking a field clears it, max steps too', () async {
+      final term = FakeTerminal();
+      final backend = connectedBackend()
+        ..aiDescription = aiDesc(language: 'pt', maxSteps: 40);
+      final running = _app(term, backend).run();
+      await send(term, [enter, '4', 'e']);
+      final clear = [for (var i = 0; i < 20; i++) backspace];
+      await send(term, [down, ...clear]); // Model
+      await send(term, [for (var i = 0; i < 6; i++) down, ...clear]); // Lang.
+      await send(term, [down, down, ...clear]); // Max steps
+      // A cleared field shows the default it falls back to.
+      expect(frameText(term.lastFrame), contains('▏24'));
+      await send(term, [end, enter]);
+      // '' clears model and language; 0 clears max steps.
+      expect(backend.calls, contains('aiConfig:-::-:-:-:-:-::-:0'));
 
       term.send(ctrlQ);
       await running;
@@ -2357,16 +2422,26 @@ void main() {
       final term = FakeTerminal();
       final backend = connectedBackend();
       final running = _app(term, backend).run();
-      await send(term, [enter, '2', 'o']); // connect, Tunnels, open form
+      await send(term, [enter, '2', 'o', down]); // Tunnels, open form, Node
       expect(frameText(term.lastFrame), contains('Open tunnel'));
-      expect(frameText(term.lastFrame), contains(' web-01'));
-      await send(term, [' ']); // Local: no node to suggest
-      expect(frameText(term.lastFrame), isNot(contains(' web-01')));
+      expect(frameText(term.lastFrame), contains('▏web-01'));
+      await send(term, [up, ' ', down]); // Local: no node to suggest
+      expect(frameText(term.lastFrame), isNot(contains('▏web-01')));
       await pressEscape(term);
 
       await send(term, ['3', 'm', down]); // Drive, mount form, source
       await send(term, ['https://github.com/acme/app.git', down]);
       expect(frameText(term.lastFrame), contains('▏web-01:/srv/app'));
+      // No usable name, no target: a home dir, a drive root.
+      for (final source in ['~', r'C:\']) {
+        await send(term, [up, for (var i = 0; i < 40; i++) backspace]);
+        await send(term, [source, down]);
+        expect(
+          frameText(term.lastFrame),
+          isNot(contains('▏web-01:/srv/')),
+          reason: source,
+        );
+      }
       await pressEscape(term);
 
       term.send(ctrlQ);
@@ -2386,8 +2461,30 @@ void main() {
       expect(frameText(term.lastFrame), contains('▏lib/a.dart'));
       await send(term, [right, enter, enter]); // accept, Submit, submit
       expect(backend.calls, contains('diffFile:web-01-app:lib/a.dart'));
-      await send(term, ['q', 'x']); // close the pager, Resolve
-      expect(frameText(term.lastFrame), contains('lib/a.dart'));
+      await send(term, ['q', 'x', down]); // close the pager, Resolve, path
+      expect(frameText(term.lastFrame), contains('▏lib/a.dart'));
+      // reclone cannot target a file: nothing suggested.
+      await send(term, [up, right, right, down]);
+      expect(frameText(term.lastFrame), isNot(contains('▏lib/a.dart')));
+      await send(term, [up, left, left, down, right]); // accept-local, →
+      await send(term, [end, enter]);
+      expect(
+        backend.calls,
+        contains('resolveFile:web-01-app:lib/a.dart:accept-local'),
+      );
+
+      term.send(ctrlQ);
+      await running;
+    });
+
+    test('an offline node is never suggested', () async {
+      final term = FakeTerminal();
+      final backend = connectedBackend()
+        ..nodes = [node('db-02', online: false), node('web-01')];
+      final running = _app(term, backend).run();
+      // The offline db-02 is selected in the list; web-01 is suggested.
+      await send(term, [enter, '2', 'o', down]);
+      expect(frameText(term.lastFrame), contains('▏web-01'));
       await pressEscape(term);
 
       term.send(ctrlQ);
@@ -2435,7 +2532,7 @@ void main() {
       await pump();
     }
 
-    expect(backend.calls, contains('aiConfig:-:-:-:-'));
+    expect(backend.calls, contains('aiConfig:-:-:-:-:-:-:-:-:-:-'));
 
     term.send(ctrlQ);
     await running;
