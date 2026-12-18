@@ -1,0 +1,339 @@
+// `omnyshell config …`, `hub start` / `node start` from hub.yaml / node.yaml,
+// and services installed from a config file. Each test runs the CLI in its
+// own OmnyShell home, so the developer's ~/.omnyshell is never read.
+@TestOn('!windows')
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+void main() {
+  late Directory home;
+  late String omnyHome;
+
+  setUp(() {
+    home = Directory.systemTemp.createTempSync('config_files_test');
+    addTearDown(() => home.deleteSync(recursive: true));
+    omnyHome = p.join(home.path, '.omnyshell');
+  });
+
+  /// The isolated environment: its own home, data dir and OmnyShell home.
+  Map<String, String> env([Map<String, String> extra = const {}]) => {
+    'HOME': home.path,
+    'XDG_DATA_HOME': home.path,
+    'OMNYSHELL_HOME': home.path,
+    ...extra,
+  };
+
+  /// Runs `omnyshell <args>` to completion.
+  Future<ProcessResult> omnyshell(
+    List<String> args, {
+    Map<String, String> extra = const {},
+  }) => Process.run(Platform.resolvedExecutable, [
+    'run',
+    'bin/omnyshell.dart',
+    ...args,
+  ], environment: env(extra));
+
+  /// Writes [text] as [name] in the OmnyShell home (mode 600).
+  String writeConfig(String name, String text) {
+    final file = File(p.join(omnyHome, name))
+      ..createSync(recursive: true)
+      ..writeAsStringSync(text);
+    Process.runSync('chmod', ['600', file.path]);
+    return file.path;
+  }
+
+  String cert(String name) => p.absolute('test/support/certs/$name');
+
+  group('config commands', () {
+    test('init, path, show and check a hub file', () async {
+      final tls = Directory(p.join(home.path, 'tls'))..createSync();
+      File(p.join(tls.path, 'fullchain.pem')).writeAsStringSync('x');
+      File(p.join(tls.path, 'privkey.pem')).writeAsStringSync('x');
+
+      var r = await omnyshell(['config', 'path', 'hub']);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains('None: `hub start` uses its flags only'));
+
+      r = await omnyshell([
+        'config',
+        'init',
+        'hub',
+        '--tls-dir',
+        tls.path,
+        '--port',
+        '9443',
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final file = p.join(omnyHome, 'hub.yaml');
+      final token = File(p.join(omnyHome, 'admin.token'));
+      expect(r.stdout, contains('Wrote $file'));
+      expect(r.stdout, contains('Generated the admin token'));
+      // Both private: the token, and the file where tokens may go.
+      expect(File(file).statSync().modeString(), 'rw-------');
+      expect(token.statSync().modeString(), 'rw-------');
+      final secret = token.readAsStringSync().trim();
+      expect(secret, matches(RegExp(r'^[0-9a-f]{64}$')));
+
+      r = await omnyshell(['config', 'path', 'hub']);
+      expect(r.stdout, contains('Using $file.'));
+      expect(r.stdout, contains('* default location'));
+
+      r = await omnyshell(['config', 'show', 'hub']);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final shown = '${r.stdout}';
+      expect(shown, contains('9443 (file)'));
+      expect(shown, contains(tls.path));
+      expect(shown, contains('32MiB (default)'));
+      expect(shown, contains('admin [admin], token: file ${token.path}'));
+      expect(shown, isNot(contains(secret)));
+
+      r = await omnyshell(['config', 'check', 'hub']);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains('$file: OK'));
+
+      // A second init refuses; --force keeps the old file as .bak, and the
+      // token in use.
+      r = await omnyshell(['config', 'init', 'hub']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('already exists'));
+      r = await omnyshell(['config', 'init', 'hub', '--force']);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(File('$file.bak').readAsStringSync(), contains('9443'));
+      expect(r.stdout, contains('Kept the existing admin token'));
+      expect(token.readAsStringSync().trim(), secret);
+    });
+
+    test('check reports every problem, and exits non-zero', () async {
+      writeConfig('hub.yaml', '''
+tls:
+  cert: missing.crt
+  key: missing.key
+auth:
+  authorized_keys: missing_keys
+''');
+      final r = await omnyshell(['config', 'check', 'hub']);
+      expect(r.exitCode, 1);
+      final err = '${r.stderr}';
+      expect(err, contains('cert: '));
+      expect(err, contains('missing.crt does not exist'));
+      expect(err, contains('authorized-keys: '));
+    });
+
+    test('a typo is reported with its key', () async {
+      writeConfig('node.yaml', 'hub: wss://h:1\nlables:\n  a: b\n');
+      final r = await omnyshell(['config', 'check', 'node']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('lables: unknown key'));
+    });
+
+    test('init node fills the given values; options are per role', () async {
+      var r = await omnyshell([
+        'config',
+        'init',
+        'node',
+        '--hub',
+        'wss://hub.example.com:8443',
+        '--id',
+        'web-01',
+        '--principal',
+        'svc',
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains('node.token'));
+      r = await omnyshell(['config', 'show', 'node']);
+      expect(r.stdout, contains('wss://hub.example.com:8443 (file)'));
+      expect(r.stdout, contains('web-01 (file)'));
+      expect(r.stdout, contains('svc (file)'));
+      // The token file is named but not written yet.
+      r = await omnyshell(['config', 'check', 'node']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('node.token'));
+
+      r = await omnyshell(['config', 'init', 'hub', '--id', 'x']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('--id is for `config init node`'));
+    });
+
+    test('--config names another file, which must exist', () async {
+      final other = p.join(home.path, 'etc', 'node.yaml');
+      var r = await omnyshell(['config', 'show', 'node', '--config', other]);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('$other (from --config): no such file'));
+      r = await omnyshell(['config', 'init', 'node', '--config', other]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains('--config $other'));
+      expect(File(other).existsSync(), isTrue);
+    });
+  });
+
+  group('service install --dry-run from a config file', () {
+    test('runs `--config <file>`, never the tokens', () async {
+      final file = writeConfig('hub.yaml', '''
+tls:
+  cert: ${cert('localhost.crt')}
+  key: ${cert('localhost.key')}
+auth:
+  tokens:
+    - {principal: alice, roles: [admin], token: inline-s3cret}
+''');
+      final r = await omnyshell([
+        'service',
+        'install',
+        'hub',
+        '--dry-run',
+        '--port',
+        '9999',
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final out = '${r.stdout}';
+      expect(out, contains('--config'));
+      expect(out, contains(file));
+      // An explicit flag is kept as an override.
+      expect(out, contains('9999'));
+      // Nothing else is baked in: no certificate flags, no token.
+      expect(out, isNot(contains('--cert')));
+      expect(out, isNot(contains('inline-s3cret')));
+    });
+
+    test('warns that a service does not inherit token_env', () async {
+      writeConfig('node.yaml', '''
+hub: wss://hub.example.com:8443
+id: web-01
+auth:
+  principal: svc
+  token_env: NODE_TOKEN
+''');
+      final r = await omnyshell(
+        ['service', 'install', 'node', '--dry-run'],
+        extra: {'NODE_TOKEN': 'set-here'},
+      );
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stderr, contains(r'reads a token from $NODE_TOKEN'));
+      expect(r.stdout, isNot(contains('set-here')));
+    });
+
+    test('validates the merged settings', () async {
+      writeConfig('node.yaml', 'hub: wss://hub.example.com:8443\n');
+      final r = await omnyshell(['service', 'install', 'node', '--dry-run']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('--id is required (in node.yaml: id)'));
+    });
+
+    test('a broken file stops the install', () async {
+      writeConfig('hub.yaml', 'tunnels:\n  port_range: nope\n');
+      final r = await omnyshell(['service', 'install', 'hub', '--dry-run']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('tunnels.port_range'));
+    });
+  });
+
+  group('hub start and node start from config files', () {
+    /// Starts `omnyshell <args>` and waits for a stdout line matching
+    /// [ready]; the process is killed at tear-down.
+    Future<(Process, RegExpMatch)> start(
+      List<String> args,
+      RegExp ready,
+    ) async {
+      final process = await Process.start(Platform.resolvedExecutable, [
+        'run',
+        'bin/omnyshell.dart',
+        ...args,
+      ], environment: env());
+      addTearDown(() => process.kill(ProcessSignal.sigkill));
+      final output = StringBuffer();
+      final found = Completer<RegExpMatch>();
+      void watch(Stream<List<int>> stream) => stream
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+            output.writeln(line);
+            final match = ready.firstMatch(line);
+            if (match != null && !found.isCompleted) found.complete(match);
+          });
+      watch(process.stdout);
+      watch(process.stderr);
+      unawaited(
+        process.exitCode.then((code) {
+          if (!found.isCompleted) {
+            found.completeError(StateError('exited $code:\n$output'));
+          }
+        }),
+      );
+      final match = await found.future.timeout(
+        const Duration(seconds: 90),
+        onTimeout: () => throw StateError('not ready:\n$output'),
+      );
+      return (process, match);
+    }
+
+    test('a node connects with a config file; flags override it', () async {
+      File(p.join(omnyHome, 'alice.token'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('alice-s3cret\n');
+      writeConfig('hub.yaml', '''
+host: 127.0.0.1
+port: 0
+tls:
+  cert: ${cert('localhost.crt')}
+  key: ${cert('localhost.key')}
+auth:
+  tokens:
+    - principal: alice
+      roles: [admin]
+      token_file: alice.token
+''');
+      final (_, listening) = await start([
+        'hub',
+        'start',
+      ], RegExp(r'listening on wss://127\.0\.0\.1:(\d+)'));
+      final port = listening.group(1);
+
+      writeConfig('node.yaml', '''
+hub: wss://127.0.0.1:$port
+id: from-file
+auth:
+  principal: alice
+  token_file: alice.token
+tls:
+  insecure_skip_verify: true
+pty_backend: none
+profile: profile.yaml
+profile_sync: false
+''');
+      final (_, registered) = await start([
+        'node',
+        'start',
+      ], RegExp(r'Node "([^"]+)" registered'));
+      expect(registered.group(1), 'from-file');
+
+      // A flag wins over the file's value.
+      final (_, overridden) = await start([
+        'node',
+        'start',
+        '--id',
+        'from-flag',
+      ], RegExp(r'Node "([^"]+)" registered'));
+      expect(overridden.group(1), 'from-flag');
+    }, timeout: const Timeout(Duration(minutes: 4)));
+
+    test('hub start names the bad key of its file', () async {
+      final file = writeConfig('hub.yaml', 'tls:\n  cetr: x\n');
+      final r = await omnyshell(['hub', 'start']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('$file: tls.cetr: unknown key'));
+    });
+
+    test('node start --config with a missing file fails', () async {
+      final missing = p.join(home.path, 'none.yaml');
+      final r = await omnyshell(['node', 'start', '--config', missing]);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('$missing: no such file'));
+    });
+  });
+}

@@ -459,6 +459,115 @@ executables, `omnyshell` among them, so a session can run them without an rc
 having put the directory on `PATH` first. It is appended, so your own `PATH`
 ordering wins, and nothing is added when the directory does not exist.
 
+### Configuration files (`hub.yaml`, `node.yaml`)
+
+Every `hub start` and `node start` flag can live in a YAML file instead, one
+per role. A config file:
+- keeps long command lines short
+- keeps tokens out of shell history and service definitions
+- lets a service pick up changes with a restart
+
+```sh
+omnyshell config init hub --tls-dir /etc/letsencrypt/live/hub.example.com
+omnyshell config init node --hub wss://hub.example.com:8443 --id web-01 --principal node-account
+omnyshell config check hub          # keys, tokens and the files it names
+omnyshell hub start                 # reads ~/.omnyshell/hub.yaml
+```
+
+**Where.** `hub start` reads, in order:
+1. `--config <file>`
+2. `$OMNYSHELL_HUB_CONFIG`
+3. `~/.omnyshell/hub.yaml` (under `$OMNYSHELL_HOME` when set), if it exists
+
+`node start` reads `node.yaml` and `$OMNYSHELL_NODE_CONFIG` the same way. A
+file named by `--config` or the variable must exist. With no file, the flags
+are used alone, as before. `omnyshell config path <hub|node>` shows the lookup.
+
+**Precedence.** A flag given on the command line, then the file, then the
+built-in default. So `node start --id other` overrides the file's `id` for one
+run.
+
+**Relative paths** in the file are relative to the file itself, and `~` is
+expanded.
+
+**Mistakes.** Unknown keys and wrong values are errors that name the key, e.g.
+`hub.yaml: tunnels.port_rnage: unknown key`.
+
+```yaml
+# ~/.omnyshell/hub.yaml
+host: 0.0.0.0
+port: 8443
+tls:
+  dir: /etc/letsencrypt/live/hub.example.com   # or cert: + key:
+auth:
+  authorized_keys: authorized_keys
+  tokens:
+    - principal: alice
+      roles: [admin]
+      token_file: alice.token
+tunnels:
+  port_range: 20000-20100
+  public_host: tunnels.example.com
+  tls_dir: /etc/letsencrypt/live/tunnels.example.com
+  cache: {max_per_tunnel: 32MiB, max_total: 128MiB}
+ai_config: ~/.omnyshell/ai.yaml
+```
+
+```yaml
+# ~/.omnyshell/node.yaml
+hub: wss://hub.example.com:8443
+id: worker-prod-01
+name: Worker 01
+labels: {env: prod}
+auth:
+  principal: node-account
+  token_file: node.token        # or token_env, token, key_file
+tls:
+  ca: server.crt                # insecure_skip_verify: true for dev only
+shell: /bin/bash
+pty_backend: script
+profile: ~/.omnyshell/profile.yaml
+profile_sync: true
+```
+
+| `hub.yaml` key | `hub start` flag |
+|---|---|
+| `host`, `port` | `--host`, `--port` |
+| `tls.dir`, `tls.cert`, `tls.key` | `--tls-dir`, `--cert`, `--key` |
+| `auth.authorized_keys` | `--authorized-keys` |
+| `auth.tokens` | `--grant-token` (one entry per grant) |
+| `tunnels.port_range`, `tunnels.public_host`, `tunnels.tls_dir` | `--tunnel-port-range`, `--tunnel-public-host`, `--tunnel-tls-dir` |
+| `tunnels.cache.max_per_tunnel`, `tunnels.cache.max_total` | `--tunnel-cache-max-per-tunnel`, `--tunnel-cache-max-total` |
+| `ai_config` | `--ai-config` |
+
+| `node.yaml` key | `node start` flag |
+|---|---|
+| `hub`, `id`, `name` | `--hub`, `--id`, `--name` |
+| `labels` (a map) | `--label key=value` |
+| `auth.principal`, `auth.token…`, `auth.key_file` | `--principal`, `--token`, `--key` |
+| `tls.ca`, `tls.insecure_skip_verify` | `--ca`, `--insecure-skip-verify` |
+| `shell`, `pty_backend`, `profile` | `--shell`, `--pty-backend`, `--profile` |
+| `profile_sync: false` | `--no-profile-sync` |
+
+**Tokens.** Give each token in one of three ways:
+- **`token_file`** (recommended): a file holding only the token, readable by
+  you alone.
+- **`token_env`**: an environment variable. A service does not inherit your
+  shell's variables, so `service install` warns about it.
+- **`token`**: inline. It is warned about when other users can read the file.
+
+`config init` writes the file readable by you alone. For a hub it also
+generates a random admin token in `admin.token`, which a later `--force`
+never replaces.
+
+**Inspect and check:**
+- `omnyshell config show <hub|node>`: every setting and whether it comes from
+  the file or a default. It shows where each token comes from, never the
+  token.
+- `omnyshell config check <hub|node>`: validates the file, reads its tokens and
+  checks the certificate, key and CA files exist. It exits non-zero on
+  problems.
+
 ### Run as a system service
 
 Install the Hub or Node as a native OS service (systemd on Linux, launchd on
@@ -503,12 +612,25 @@ omnyshell service uninstall hub
 - **Path flags are absolutized** (`--cert`, `--key`, `--ca`, `--authorized-keys`)
   at install time, so relative paths work regardless of the service's working
   directory.
-- **Flags are captured at install time.** To change them later, re-run with
-  `service install --force <role> …`, or `service reconfigure <role> …` (which
-  preserves the running state).
+- **With a config file** (`--config`, `$OMNYSHELL_HUB_CONFIG` /
+  `$OMNYSHELL_NODE_CONFIG`, or an existing `~/.omnyshell/hub.yaml` /
+  `node.yaml`):
+  - The service runs `<role> start --config <absolute path>`, plus only the
+    flags you passed to `service install`.
+  - To change a setting, edit the file and run `service restart <role>`.
+  - The file's tokens never reach the service definition. Use `token_file`
+    for them: a service does not inherit your shell's variables.
+
+  ```sh
+  omnyshell config init hub --tls-dir /etc/letsencrypt/live/hub.example.com
+  omnyshell service install hub          # runs: hub start --config ~/.omnyshell/hub.yaml
+  ```
+- **Without a config file, flags are captured at install time.** To change
+  them later, re-run `service install --force <role> …`, or
+  `service reconfigure <role> …` (which keeps the running state).
 - **Secrets:** tokens passed as flags are stored in the generated unit/plist.
-  Restrict access to that file, or keep tokens out of the command line by other
-  means, on shared machines.
+  Restrict access to that file on shared machines, or move the tokens into a
+  config file.
 - **Windows runs a private copy.** On Windows the service runs through Task
   Scheduler (not the SCM, which kills a plain console app with error 1053). A
   `dart pub global activate` install runs as `dart <snapshot>`, and Windows

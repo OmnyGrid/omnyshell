@@ -29,6 +29,7 @@ import 'package:omnyshell/src/application/client/system/path_command.dart'
 import 'package:omnyshell/src/application/client/system/system_support.dart'
     show NodeOs;
 import 'package:omnyshell/src/application/client/tunnel_http_options.dart';
+import 'package:omnyshell/src/application/config/server_config.dart';
 import 'package:omnyshell/src/application/update/installation.dart';
 import 'package:omnyshell/src/application/update/latest_version.dart';
 import 'package:omnyshell/src/application/update/service_targets.dart';
@@ -57,6 +58,7 @@ Future<void> main(List<String> args) async {
         ..addCommand(HubCommand())
         ..addCommand(NodeCommand())
         ..addCommand(ServiceCommand())
+        ..addCommand(ConfigCommand())
         ..addCommand(UpdateCommand())
         ..addCommand(CertCommand())
         ..addCommand(ConnectCommand())
@@ -93,6 +95,146 @@ class _CliError implements Exception {
 
   @override
   String toString() => message;
+}
+
+// --- Start settings: flags over the role's config file -------------------------
+
+/// Option values by flag name, as [ArgResults] gives them. Implemented by the
+/// parsed flags alone ([_ArgOptions]) and by a role's start settings, which
+/// add its config file ([_StartSettings]), so the start, validation and
+/// service helpers read either.
+abstract interface class _Options {
+  /// The value of option [name] (a `String?`, `List<String>` or `bool`), or
+  /// `null` when it has none.
+  Object? operator [](String name);
+}
+
+/// The parsed flags alone.
+class _ArgOptions implements _Options {
+  _ArgOptions(this.args);
+
+  final ArgResults args;
+
+  @override
+  Object? operator [](String name) =>
+      args.options.contains(name) ? args[name] : null;
+}
+
+/// Only the flags given on the command line: an option left at its default
+/// reads as unset (`null`, an empty list, `false`). Used to add explicit
+/// overrides to a service that otherwise runs from its config file.
+class _GivenOptions implements _Options {
+  _GivenOptions(this.args);
+
+  final ArgResults args;
+
+  @override
+  Object? operator [](String name) {
+    if (!args.options.contains(name)) return null;
+    if (args.wasParsed(name)) return args[name];
+    return switch (args[name]) {
+      List<Object?>() => const <String>[],
+      bool() => false,
+      _ => null,
+    };
+  }
+}
+
+/// A role's start settings: a flag given on the command line, else the
+/// role's config file (`hub.yaml` / `node.yaml`, see [lookupServerConfig]),
+/// else the flag's built-in default.
+class _StartSettings implements _Options {
+  _StartSettings._(this.args, this.lookup, this.file);
+
+  /// Loads [role]'s config file for [args]: `--config` when [args] has it,
+  /// else the role's variable, else the default location when it exists.
+  /// With [resolveSecrets] false, tokens are only checked for shape (a
+  /// service install, whose environment may differ). Warnings go to stderr.
+  factory _StartSettings.load(
+    ServerRole role,
+    ArgResults args, {
+    bool resolveSecrets = true,
+  }) {
+    final explicit = args.options.contains('config')
+        ? (args['config'] as String?)?.trim()
+        : null;
+    final lookup = lookupServerConfig(role, explicit: explicit);
+    final path = lookup.path;
+    ServerFileConfig? file;
+    if (path != null) {
+      try {
+        file = loadServerConfig(role, path, resolveSecrets: resolveSecrets);
+      } on ServerConfigException catch (e) {
+        throw _CliError(e.message);
+      }
+      for (final warning in file.warnings) {
+        stderr.writeln('warning: $warning');
+      }
+    }
+    return _StartSettings._(args, lookup, file);
+  }
+
+  final ArgResults args;
+
+  /// Where the config file was looked for.
+  final ServerConfigLookup lookup;
+
+  /// The config file read, or `null` when there is none (flags only).
+  final ServerFileConfig? file;
+
+  /// Whether option [name] was given on the command line.
+  bool given(String name) =>
+      args.options.contains(name) && args.wasParsed(name);
+
+  @override
+  Object? operator [](String name) {
+    if (!given(name)) {
+      final fromFile = file?.values[name];
+      if (fromFile != null) return fromFile;
+    }
+    return args.options.contains(name) ? args[name] : null;
+  }
+
+  /// The Hub's token grants: the `--grant-token` flags when given, else the
+  /// file's `auth.tokens`.
+  List<HubTokenGrant> get grants {
+    final file = this.file;
+    if (given('grant-token') || file == null) {
+      return _parseGrantFlags(
+        args.options.contains('grant-token')
+            ? args['grant-token'] as List<String>
+            : const [],
+      );
+    }
+    return file.grants;
+  }
+}
+
+/// Parses `--grant-token "principal:token:role1,role2"` flags; malformed
+/// entries (no token) are skipped, as before.
+List<HubTokenGrant> _parseGrantFlags(List<String> entries) => [
+  for (final entry in entries)
+    if (entry.split(':') case final parts when parts.length >= 2)
+      HubTokenGrant(
+        principal: parts[0],
+        token: parts[1],
+        roles: parts.length >= 3
+            ? parts[2].split(',').where((r) => r.isNotEmpty).toSet()
+            : <String>{},
+      ),
+];
+
+/// Adds `--config` for [role] to [parser].
+void _addConfigOption(ArgParser parser, String role) {
+  parser.addOption(
+    'config',
+    abbr: 'c',
+    help:
+        'The $role configuration file (YAML). Default: '
+        '\$OMNYSHELL_${role.toUpperCase()}_CONFIG, else '
+        '~/.omnyshell/$role.yaml when it exists. Flags override its values. '
+        'See `omnyshell config init $role`.',
+  );
 }
 
 // --- Shared option helpers ---------------------------------------------------
@@ -321,7 +463,7 @@ void _addServiceRoleOptions(ArgParser parser) {
 /// Validates the Hub TLS source: exactly one of `--tls-dir` or (`--cert` +
 /// `--key`) must be provided. Returns the trimmed `--tls-dir` when in directory
 /// mode, otherwise `null`.
-String? _validateHubTls(ArgResults args) {
+String? _validateHubTls(_Options args) {
   final tlsDir = (args['tls-dir'] as String?)?.trim();
   final cert = args['cert'] as String?;
   final key = args['key'] as String?;
@@ -349,24 +491,31 @@ String? _validateHubTls(ArgResults args) {
 }
 
 /// Validates that [args] carries the flags a Hub needs to start.
-void _validateHubArgs(ArgResults args) {
+void _validateHubArgs(_StartSettings args) {
   _validateHubTls(args);
   final hasAuth =
       ((args['authorized-keys'] as String?)?.isNotEmpty ?? false) ||
-      (args['grant-token'] as List<String>).isNotEmpty;
-  if (!hasAuth) {
-    throw _CliError(
-      'configure at least one of --authorized-keys or --grant-token',
-    );
-  }
+      args.grants.isNotEmpty;
+  if (!hasAuth) throw _CliError(_hubAuthRequired);
 }
 
+/// The error for a Hub with no way to authenticate anyone.
+const _hubAuthRequired =
+    'configure at least one of --authorized-keys or --grant-token (in '
+    'hub.yaml: auth.authorized_keys or auth.tokens)';
+
 /// Validates that [args] carries the flags a Node needs to start.
-void _validateNodeArgs(ArgResults args) {
+void _validateNodeArgs(_Options args) {
   final id = args['id'] as String?;
-  if (id == null || id.isEmpty) throw _CliError('--id is required');
+  if (id == null || id.isEmpty) {
+    throw _CliError('--id is required (in node.yaml: id)');
+  }
   if (!_hasExplicitCredentials(args)) {
-    throw _CliError('provide --principal and --token (or --key) for the node');
+    throw _CliError(
+      'provide --principal and --token (or --key) for the node (in '
+      'node.yaml: auth.principal and auth.token, token_env, token_file or '
+      'key_file)',
+    );
   }
 }
 
@@ -402,7 +551,7 @@ void _emitMultiOption(List<String> out, String name, List<String> values) {
 
 /// Reconstructs the `omnyshell <role> start …` argument vector from [args],
 /// absolutizing path-valued options so the baked-in service command is portable.
-List<String> _serviceStartArgs(String role, ArgResults args) {
+List<String> _serviceStartArgs(String role, _Options args) {
   final out = <String>[role, 'start'];
   if (role == 'hub') {
     _emitOption(out, 'host', args['host']);
@@ -434,7 +583,7 @@ List<String> _serviceStartArgs(String role, ArgResults args) {
   return out;
 }
 
-Future<CredentialProvider> _credentialsFrom(ArgResults args) async {
+Future<CredentialProvider> _credentialsFrom(_Options args) async {
   final principal = args['principal'] as String?;
   if (principal == null || principal.isEmpty) {
     throw _CliError('--principal is required');
@@ -454,7 +603,7 @@ Future<CredentialProvider> _credentialsFrom(ArgResults args) async {
   throw _CliError('provide --token or --key for authentication');
 }
 
-SecurityContext? _trustContext(ArgResults args) =>
+SecurityContext? _trustContext(_Options args) =>
     _trustContextFromCa(args['ca'] as String?);
 
 SecurityContext? _trustContextFromCa(String? ca) {
@@ -467,7 +616,7 @@ SecurityContext? _trustContextFromCa(String? ca) {
 /// Builds the TLS bad-certificate policy from CLI/session settings, reading
 /// `--insecure-skip-verify` and `--ca` off [args].
 bool Function(X509Certificate, String, int)? _badCertCallbackFromArgs(
-  ArgResults args,
+  _Options args,
 ) => _badCertCallback(
   insecure: args['insecure-skip-verify'] as bool? ?? false,
   ca: args['ca'] as String?,
@@ -530,7 +679,7 @@ typedef _Connection = ({
 });
 
 /// Whether [args] carries explicit credentials on the command line.
-bool _hasExplicitCredentials(ArgResults args) {
+bool _hasExplicitCredentials(_Options args) {
   final principal = args['principal'] as String?;
   if (principal == null || principal.isEmpty) return false;
   final token = args['token'] as String?;
@@ -551,12 +700,13 @@ Future<_Connection> _resolveConnection(ArgResults args) async {
   final store = await CredentialStore.load();
   final hubUri = _resolveHubUri(args, store);
 
-  if (_hasExplicitCredentials(args)) {
+  final options = _ArgOptions(args);
+  if (_hasExplicitCredentials(options)) {
     return (
       hubUri: hubUri,
-      credentials: await _credentialsFrom(args),
-      security: _trustContext(args),
-      onBadCertificate: _badCertCallbackFromArgs(args),
+      credentials: await _credentialsFrom(options),
+      security: _trustContext(options),
+      onBadCertificate: _badCertCallbackFromArgs(options),
     );
   }
 
@@ -690,7 +840,9 @@ class LoginCommand extends Command<void> {
     }
     // A bare `login` with nothing to log in with is asking about the sessions
     // it already saved, so it offers the same choice `login default` does.
-    if (!_hasExplicitCredentials(args)) return _selectDefault(args, store);
+    if (!_hasExplicitCredentials(_ArgOptions(args))) {
+      return _selectDefault(args, store);
+    }
     return _login(args);
   }
 
@@ -898,7 +1050,7 @@ class LoginCommand extends Command<void> {
 
   /// `omnyshell login --principal … --token/--key …`: authenticates and saves.
   Future<void> _login(ArgResults args) async {
-    final credentials = await _credentialsFrom(args);
+    final credentials = await _credentialsFrom(_ArgOptions(args));
     final hubUri = Uri.parse(args['hub'] as String);
     final ca = args['ca'] as String?;
 
@@ -909,7 +1061,7 @@ class LoginCommand extends Command<void> {
         credentials: credentials,
         connectionFactory: ioConnectionFactory(
           securityContext: _trustContextFromCa(ca),
-          onBadCertificate: _badCertCallbackFromArgs(args),
+          onBadCertificate: _badCertCallbackFromArgs(_ArgOptions(args)),
         ),
       ),
     );
@@ -1933,6 +2085,7 @@ class HubInfoCommand extends Command<void> {
 class HubStartCommand extends Command<void> {
   HubStartCommand() {
     _addHubOptions(argParser);
+    _addConfigOption(argParser, 'hub');
   }
 
   @override
@@ -1946,11 +2099,16 @@ class HubStartCommand extends Command<void> {
     'omnyshell hub start --cert certs/server.crt --key certs/server.key --grant-token "alice:s3cr3t:admin"',
     'omnyshell hub start --tls-dir ~/.letsencrypt/sites.menuici.com --grant-token "alice:s3cr3t:admin"',
     'omnyshell hub start --host 0.0.0.0 --port 8443 --authorized-keys ./authorized_keys --tunnel-port-range 20000-20100',
+    'omnyshell hub start --config /etc/omnyshell/hub.yaml',
   ]);
 
   @override
   Future<void> run() async {
-    final args = argResults!;
+    // Flags over the config file (hub.yaml) over the built-in defaults.
+    final args = _StartSettings.load(ServerRole.hub, argResults!);
+    if (args.file case final file?) {
+      stderr.writeln('Config: ${file.path}');
+    }
     final mainTlsDir = _validateHubTls(args);
     final cert = args['cert'] as String?;
     final key = args['key'] as String?;
@@ -1978,24 +2136,15 @@ class HubStartCommand extends Command<void> {
         ),
       );
     }
-    final tokens = <String, TokenGrant>{};
-    for (final entry in args['grant-token'] as List<String>) {
-      final parts = entry.split(':');
-      if (parts.length < 2) continue;
-      final roles = parts.length >= 3
-          ? parts[2].split(',').where((r) => r.isNotEmpty).toSet()
-          : <String>{};
-      tokens[parts[1]] = TokenGrant(
-        principal: PrincipalId(parts[0]),
-        roles: roles,
-      );
-    }
+    final tokens = <String, TokenGrant>{
+      for (final grant in args.grants)
+        grant.token: TokenGrant(
+          principal: PrincipalId(grant.principal),
+          roles: grant.roles,
+        ),
+    };
     if (tokens.isNotEmpty) authenticators.add(TokenAuthenticator(tokens));
-    if (authenticators.isEmpty) {
-      throw _CliError(
-        'configure at least one of --authorized-keys or --grant-token',
-      );
-    }
+    if (authenticators.isEmpty) throw _CliError(_hubAuthRequired);
 
     final rangeRaw = args['tunnel-port-range'] as String?;
     PortRange? tunnelRange;
@@ -2910,6 +3059,7 @@ class NodeStartCommand extends Command<void> {
   NodeStartCommand() {
     _addConnectionOptions(argParser);
     _addNodeExtraOptions(argParser);
+    _addConfigOption(argParser, 'node');
   }
 
   @override
@@ -2922,13 +3072,20 @@ class NodeStartCommand extends Command<void> {
   String? get usageFooter => _usageExamples([
     'omnyshell node start --id web-01',
     'omnyshell node start --id web-01 --name "Web 01" --label region=eu',
+    'omnyshell node start --config ~/.omnyshell/node.yaml',
   ]);
 
   @override
   Future<void> run() async {
-    final args = argResults!;
+    // Flags over the config file (node.yaml) over the built-in defaults.
+    final args = _StartSettings.load(ServerRole.node, argResults!);
+    if (args.file case final file?) {
+      stderr.writeln('Config: ${file.path}');
+    }
     final id = args['id'] as String?;
-    if (id == null || id.isEmpty) throw _CliError('--id is required');
+    if (id == null || id.isEmpty) {
+      throw _CliError('--id is required (in node.yaml: id)');
+    }
     final labels = <String, String>{};
     for (final l in args['label'] as List<String>) {
       final i = l.indexOf('=');
@@ -3025,6 +3182,336 @@ class NodeStartCommand extends Command<void> {
   }
 }
 
+// --- config (hub.yaml / node.yaml) --------------------------------------------
+
+class ConfigCommand extends Command<void> {
+  ConfigCommand() {
+    addSubcommand(ConfigPathCommand());
+    addSubcommand(ConfigShowCommand());
+    addSubcommand(ConfigCheckCommand());
+    addSubcommand(ConfigInitCommand());
+  }
+
+  @override
+  String get name => 'config';
+
+  @override
+  String get description =>
+      'Find, inspect, check and create the Hub/Node configuration file '
+      '(hub.yaml / node.yaml).';
+}
+
+/// Base for the `config` subcommands: a `hub|node` role and `--config`.
+abstract class _ConfigRoleCommand extends Command<void> {
+  _ConfigRoleCommand() {
+    argParser.addOption(
+      'config',
+      abbr: 'c',
+      help: 'The file to use instead of the lookup order (see `config path`).',
+    );
+  }
+
+  @override
+  String get invocation => 'omnyshell config $name <hub|node> [options]';
+
+  /// The role named on the command line.
+  ServerRole get role => ServerRole.tryParse(_requireRole(argResults!))!;
+
+  /// Where the role's file is looked for, honoring `--config`.
+  ServerConfigLookup lookup() => lookupServerConfig(
+    role,
+    explicit: (argResults!['config'] as String?)?.trim(),
+  );
+
+  /// The role's file, or an error naming where it was looked for.
+  String requirePath() {
+    final found = lookup();
+    final path = found.path;
+    if (path == null) {
+      throw _CliError(
+        'no ${role.name} configuration file (looked in '
+        '${found.steps.last.path}); create one with '
+        '`omnyshell config init ${role.name}`',
+      );
+    }
+    if (!File(path).existsSync()) {
+      throw _CliError('$path (from ${found.source}): no such file');
+    }
+    return path;
+  }
+}
+
+class ConfigPathCommand extends _ConfigRoleCommand {
+  @override
+  String get name => 'path';
+
+  @override
+  String get description =>
+      'Show where the Hub/Node configuration file is looked for, and which '
+      'one is used.';
+
+  @override
+  Future<void> run() async {
+    final found = lookup();
+    stdout.writeln('${role.name} configuration lookup, in order:');
+    for (final step in found.steps) {
+      final where = step.path == null
+          ? (step.label == '--config' ? '(not given)' : '(not set)')
+          : '${step.path} (${step.exists ? 'exists' : 'missing'})';
+      final mark = step.path != null && step.path == found.path ? '*' : ' ';
+      stdout.writeln('  $mark ${step.label.padRight(24)} $where');
+    }
+    stdout.writeln(
+      found.path == null
+          ? 'None: `${role.name} start` uses its flags only. Create one with '
+                '`omnyshell config init ${role.name}`.'
+          : 'Using ${found.path}.',
+    );
+  }
+}
+
+class ConfigShowCommand extends _ConfigRoleCommand {
+  @override
+  String get name => 'show';
+
+  @override
+  String get description =>
+      'Show every Hub/Node setting: from the file, or its default. Tokens '
+      'are never printed.';
+
+  @override
+  Future<void> run() async {
+    final path = requirePath();
+    final ServerFileConfig file;
+    try {
+      // Only where each token comes from is shown, so none is read.
+      file = loadServerConfig(role, path, resolveSecrets: false);
+    } on ServerConfigException catch (e) {
+      throw _CliError(e.message);
+    }
+    for (final warning in file.warnings) {
+      stderr.writeln('warning: $warning');
+    }
+    stdout.writeln('# $path');
+    for (final key in serverConfigKeys(role)) {
+      final label = key.yamlKey.padRight(30);
+      if (key.flag == 'grant-token') {
+        if (file.grants.isEmpty) {
+          stdout.writeln('$label -');
+          continue;
+        }
+        stdout.writeln('$label (file)');
+        for (var i = 0; i < file.grants.length; i++) {
+          final grant = file.grants[i];
+          final roles = grant.roles.isEmpty
+              ? ''
+              : ' [${grant.roles.join(', ')}]';
+          stdout.writeln(
+            '  - ${grant.principal}$roles, token: '
+            '${file.secretSources['grant-token:$i']}',
+          );
+        }
+        continue;
+      }
+      final value = file.values[key.flag];
+      final String shown;
+      if (key.flag == 'token' && value != null) {
+        shown = '•••• (${file.secretSources['token']})';
+      } else if (key.flag == 'no-profile-sync' && value is bool) {
+        shown = '${!value}';
+      } else if (value is List) {
+        shown = value.join(', ');
+      } else {
+        shown = value?.toString() ?? '';
+      }
+      stdout.writeln(
+        value != null
+            ? '$label $shown (file)'
+            : key.defaultText != null
+            ? '$label ${key.defaultText} (default)'
+            : '$label -',
+      );
+    }
+  }
+}
+
+class ConfigCheckCommand extends _ConfigRoleCommand {
+  @override
+  String get name => 'check';
+
+  @override
+  String get description =>
+      'Check the Hub/Node configuration file: its keys, its tokens and the '
+      'files it names. Exits non-zero on problems.';
+
+  @override
+  Future<void> run() async {
+    final path = requirePath();
+    // As `<role> start --config <path>` would, tokens included.
+    final settings = _StartSettings.load(role, argResults!);
+    final problems = <String>[];
+    void attempt(void Function() check) {
+      try {
+        check();
+      } on _CliError catch (e) {
+        problems.add(e.message);
+      }
+    }
+
+    switch (role) {
+      case ServerRole.hub:
+        attempt(() => _validateHubArgs(settings));
+      case ServerRole.node:
+        attempt(() => _validateNodeArgs(settings));
+    }
+    // The files each role reads at start, which a typo would only reveal
+    // then.
+    final files = switch (role) {
+      ServerRole.hub => const ['cert', 'key', 'authorized-keys'],
+      ServerRole.node => const ['key', 'ca'],
+    };
+    for (final flag in files) {
+      final file = settings[flag] as String?;
+      if (file != null && file.isNotEmpty && !File(file).existsSync()) {
+        problems.add('$flag: $file does not exist');
+      }
+    }
+    final tunnelTls = settings['tunnel-tls-dir'] as String?;
+    if (role == ServerRole.hub &&
+        tunnelTls != null &&
+        (!File('$tunnelTls/fullchain.pem').existsSync() ||
+            !File('$tunnelTls/privkey.pem').existsSync())) {
+      problems.add(
+        'tunnels.tls_dir: $tunnelTls must contain fullchain.pem and '
+        'privkey.pem',
+      );
+    }
+    if (problems.isNotEmpty) {
+      throw _CliError(
+        '$path has problems:\n${problems.map((p) => '  - $p').join('\n')}',
+      );
+    }
+    stdout.writeln('$path: OK');
+  }
+}
+
+class ConfigInitCommand extends _ConfigRoleCommand {
+  ConfigInitCommand() {
+    argParser
+      ..addFlag(
+        'force',
+        negatable: false,
+        help: 'Replace an existing file (the old one is kept as <file>.bak).',
+      )
+      ..addOption('host', help: 'hub: bind address')
+      ..addOption('port', help: 'hub: listen port')
+      ..addOption('tls-dir', help: 'hub: the TLS certificate directory')
+      ..addOption('hub', help: 'node: the Hub wss URL')
+      ..addOption('id', help: 'node: the node id')
+      ..addOption('name', help: 'node: the display name')
+      ..addOption('principal', help: 'node: the login name');
+  }
+
+  @override
+  String get name => 'init';
+
+  @override
+  String get description =>
+      'Write a commented starter Hub/Node configuration file (private to '
+      'you). Edit it, then `omnyshell config check`.';
+
+  @override
+  String? get usageFooter => _usageExamples([
+    'omnyshell config init hub --tls-dir /etc/letsencrypt/live/hub.example.com',
+    'omnyshell config init node --hub wss://hub.example.com:8443 --id web-01',
+  ]);
+
+  /// The options each role takes, by flag, with the template key each fills.
+  static const _roleOptions = {
+    ServerRole.hub: {'host': 'host', 'port': 'port', 'tls-dir': 'tls.dir'},
+    ServerRole.node: {
+      'hub': 'hub',
+      'id': 'id',
+      'name': 'name',
+      'principal': 'auth.principal',
+    },
+  };
+
+  @override
+  Future<void> run() async {
+    final args = argResults!;
+    final role = this.role;
+    final mine = _roleOptions[role]!;
+    final values = <String, String>{};
+    for (final entry in _roleOptions.entries) {
+      for (final MapEntry(key: flag, value: key) in entry.value.entries) {
+        final value = (args[flag] as String?)?.trim();
+        if (value == null || value.isEmpty) continue;
+        if (!mine.containsKey(flag)) {
+          throw _CliError('--$flag is for `config init ${entry.key.name}`');
+        }
+        values[key] = flag == 'tls-dir'
+            ? p.normalize(p.absolute(expandUserHome(value)))
+            : value;
+      }
+    }
+
+    final found = lookup();
+    // The file named (`--config`, the variable), else the default one.
+    final path = found.path ?? found.steps.last.path!;
+    final file = File(path);
+    String? backup;
+    if (file.existsSync()) {
+      if (!(args['force'] as bool)) {
+        throw _CliError('$path already exists (use --force to replace it)');
+      }
+      backup = '$path.bak';
+      file.copySync(backup);
+    }
+    final text = serverConfigTemplate(role, values: values);
+    // Never write a starter that would not parse.
+    try {
+      parseServerConfig(role, text, path: path, resolveSecrets: false);
+    } on ServerConfigException catch (e) {
+      throw _CliError('the starter would be invalid: $e');
+    }
+    final notes = <String>[];
+    try {
+      // Private from the start: it is where tokens go.
+      writePrivateFile(path, text);
+      // The starter's admin grant reads admin.token beside it: generate one
+      // (never replacing an existing token, which may be in use).
+      if (role == ServerRole.hub) {
+        final tokenFile = p.join(p.dirname(path), 'admin.token');
+        if (File(tokenFile).existsSync()) {
+          notes.add('Kept the existing admin token in $tokenFile.');
+        } else {
+          writePrivateFile(tokenFile, '${generateServerToken()}\n');
+          notes.add(
+            'Generated the admin token in $tokenFile (log in with it as '
+            '"admin").',
+          );
+        }
+      } else {
+        notes.add(
+          'Put the node\'s token in ${p.join(p.dirname(path), 'node.token')} '
+          '(private to you), or change auth in the file.',
+        );
+      }
+    } on ServerConfigException catch (e) {
+      throw _CliError(e.message);
+    }
+    stdout.writeln(
+      [
+        'Wrote $path${backup == null ? '' : ' (previous version: $backup)'}.',
+        ...notes,
+        'Edit it, then check it with `omnyshell config check ${role.name}'
+            '${found.source == '--config' ? ' --config $path' : ''}`.',
+      ].join('\n'),
+    );
+  }
+}
+
 // --- service (install Hub/Node as an OS service) ------------------------------
 
 /// The Dart package name dart_service_manager records these services under.
@@ -3118,12 +3605,56 @@ class ServiceCommand extends Command<void> {
 
 /// Builds the descriptor that installs *this* omnyshell executable to run
 /// `omnyshell <role> start …` with the flags captured from [args].
+///
+/// With a config file (`--config`, the role's variable, or the default
+/// `hub.yaml`/`node.yaml`), the service runs `<role> start --config <path>`
+/// plus only the flags given here: editing the file and restarting the
+/// service applies changes, and its tokens stay out of the service
+/// definition. Without one, every start flag is captured, as before.
 svc.ServiceDescriptor _serviceDescriptor(String role, ArgResults args) {
+  // Tokens are not read here: the service may see other variables than
+  // this shell. They are tried below, only to warn.
+  final settings = _StartSettings.load(
+    ServerRole.tryParse(role)!,
+    args,
+    resolveSecrets: false,
+  );
   if (role == 'hub') {
-    _validateHubArgs(args);
+    _validateHubArgs(settings);
   } else {
-    _validateNodeArgs(args);
+    _validateNodeArgs(settings);
   }
+  final file = settings.file;
+  if (file != null) {
+    try {
+      loadServerConfig(file.role, file.path);
+    } on ServerConfigException catch (e) {
+      stderr.writeln(
+        'warning: $e (the service must be able to read it when it starts)',
+      );
+    }
+    // A service does not inherit this shell's variables, so a token_env
+    // set here may still be missing when the service starts.
+    for (final source in file.secretSources.values) {
+      if (source.startsWith('env ')) {
+        stderr.writeln(
+          'warning: ${file.path} reads a token from \$${source.substring(4)}, '
+          'which the service will not inherit from this shell; prefer '
+          'token_file.',
+        );
+      }
+    }
+  }
+  final arguments = file == null
+      ? _serviceStartArgs(role, _ArgOptions(args))
+      : [
+          role,
+          'start',
+          '--config',
+          file.path,
+          // The explicit overrides, after `<role> start`.
+          ..._serviceStartArgs(role, _GivenOptions(args)).skip(2),
+        ];
   final scope = (args['system'] as bool)
       ? svc.ServiceScope.system
       : svc.ServiceScope.user;
@@ -3137,7 +3668,7 @@ svc.ServiceDescriptor _serviceDescriptor(String role, ArgResults args) {
   return svc.ServiceDescriptor.forCurrentExecutable(
     packageName: _servicePackage,
     serviceName: role,
-    arguments: _serviceStartArgs(role, args),
+    arguments: arguments,
     environment: env,
     scope: scope,
     restart: svc.RestartPolicy.always,
@@ -3159,6 +3690,16 @@ void _addServiceConfigOptions(ArgParser parser) {
       help:
           'OMNYSHELL_HOME for the service to store state/UIDs. '
           'Defaults to /var/lib/omnyshell under --system.',
+    )
+    ..addOption(
+      'config',
+      abbr: 'c',
+      help:
+          'The role\'s configuration file (YAML). Default: '
+          '\$OMNYSHELL_HUB_CONFIG / \$OMNYSHELL_NODE_CONFIG, else '
+          '~/.omnyshell/hub.yaml / node.yaml when it exists. The service then '
+          'runs `<role> start --config <file>` (plus any flags given here), '
+          'so edit the file and `service restart` to apply changes.',
     );
 }
 

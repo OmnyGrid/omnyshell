@@ -1,3 +1,39 @@
+## 1.71.0
+
+### Added
+
+- **Configuration files for the Hub and the Node.** `hub start` and
+  `node start` read their settings from a YAML file as well as from flags.
+  - **Where:** the file comes from `--config <file>`, then
+    `$OMNYSHELL_HUB_CONFIG` / `$OMNYSHELL_NODE_CONFIG`, then an existing
+    `~/.omnyshell/hub.yaml` / `node.yaml` (under `$OMNYSHELL_HOME` when set).
+  - **What:** every start flag has a YAML key; the README lists them.
+  - **Precedence:** a flag given on the command line, then the file, then
+    the built-in default.
+  - **Paths:** relative paths are relative to the file.
+  - **Mistakes:** unknown keys and wrong values are errors that name the
+    key.
+  - **Tokens:** `auth.tokens` (the Hub's `--grant-token`) and the Node's
+    `auth` take a `token_file`, a `token_env` or an inline `token`. An
+    inline token in a file other users can read is warned about.
+  - With no file, nothing changes: the flags are used alone.
+- **`omnyshell config path|show|check|init <hub|node>`.**
+  - `path` shows the lookup order and the file used.
+  - `show` lists every setting with its source (file or default). It shows
+    where each token comes from, never the token.
+  - `check` validates the file, reads its tokens and checks that the files
+    it names exist. It exits non-zero on problems.
+  - `init` writes a commented starter readable by you alone (`--force`
+    keeps the old one as `.bak`). For a hub it generates a random admin
+    token into `admin.token`.
+- **Services from a config file.** `service install`, `reinstall` and
+  `reconfigure` take `--config`. With a file, the service runs
+  `<role> start --config <file>` plus only the flags passed explicitly.
+  - To change a setting, edit the file and run `service restart`.
+  - The file's tokens never reach the unit or plist.
+  - The install warns when the file reads a token from a variable, which
+    the service will not inherit.
+
 ## 1.70.2
 
 ### Fixed
