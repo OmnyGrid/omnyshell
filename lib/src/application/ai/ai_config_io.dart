@@ -30,6 +30,7 @@ class AiConfigDescription {
     required this.keySet,
     required this.keyFromEnv,
     required this.keyEnvVar,
+    this.maxStepsFromDefault = false,
   });
 
   final String path;
@@ -61,6 +62,9 @@ class AiConfigDescription {
   final String? language;
   final String? baseUrl;
   final int maxSteps;
+
+  /// Whether [maxSteps] is the built-in default (`ai.yaml` sets none).
+  final bool maxStepsFromDefault;
 
   /// Whether an API key is available (env or file).
   final bool keySet;
@@ -106,6 +110,13 @@ class AiConfigIo {
     AiProviderKind.gemini: 'gemini-2.5-flash',
   };
 
+  /// The default *planner* model for [provider] (see [_plannerDefaults]).
+  static String plannerDefaultFor(AiProviderKind provider) =>
+      _plannerDefaults[provider]!;
+
+  /// The agent loop's step limit when `ai.yaml` sets none.
+  static const defaultMaxSteps = 24;
+
   static const _envKeys = {
     AiProviderKind.anthropic: 'ANTHROPIC_API_KEY',
     AiProviderKind.openai: 'OPENAI_API_KEY',
@@ -149,7 +160,7 @@ class AiConfigIo {
       defaultMode:
           AgentMode.tryParse(yaml['mode'] as String?) ?? AgentMode.plan,
       language: _str(yaml['language']),
-      maxSteps: _int(yaml['maxSteps']) ?? 24,
+      maxSteps: _int(yaml['maxSteps']) ?? defaultMaxSteps,
     );
   }
 
@@ -202,7 +213,8 @@ class AiConfigIo {
       mode: AgentMode.tryParse(yaml['mode'] as String?) ?? AgentMode.plan,
       language: _str(yaml['language']),
       baseUrl: _str(yaml['baseUrl']),
-      maxSteps: _int(yaml['maxSteps']) ?? 24,
+      maxSteps: _int(yaml['maxSteps']) ?? defaultMaxSteps,
+      maxStepsFromDefault: _int(yaml['maxSteps']) == null,
       keySet: keySet,
       keyFromEnv: keyFromEnv,
       keyEnvVar: keyEnvVar,

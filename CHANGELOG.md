@@ -1,3 +1,35 @@
+## 1.70.2
+
+### Fixed
+
+- **`omnyshell dashboard`, AI tab: saving the form no longer writes
+  defaults into `~/.omnyshell/ai.yaml`.** The form showed the effective
+  values, so submitting it, even unchanged, wrote:
+  - the built-in model and planner model
+  - `maxSteps: 24` and the mode
+  - a model or provider that came from the environment
+
+  Those values then stayed fixed: a later default, or a changed
+  environment variable, no longer applied. Now a field holds only what
+  `ai.yaml` sets, and a field you leave as it was is not written.
+
+### Changed
+
+- **`omnyshell dashboard`: suggested values in empty fields**, shown
+  dimmed; → fills one in (omnytui 1.1.0). A field left blank keeps its
+  meaning.
+  - AI config: the default model and planner model for the chosen
+    provider (or the model set in the environment), the model for the
+    executor and explainer, and the default max steps (24).
+  - Add git credential: the host of a git mount on the node that has no
+    credential yet (else `github.com`), and the PAT user name for the host
+    (`x-access-token` for GitHub, `oauth2` for GitLab, `x-token-auth` for
+    Bitbucket).
+  - Open tunnel: the node open or selected in the Nodes tab.
+  - Mount: the target `<node>:/srv/<name>`, from the source's name.
+  - Mount detail: Diff suggests the first file that differs, and Resolve
+    the first conflicted file.
+
 ## 1.70.1
 
 ### Changed
