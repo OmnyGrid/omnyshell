@@ -230,6 +230,185 @@ auth: {principal: svc, token: inline-n0de-s3cret}
     });
   });
 
+  group('config generate', () {
+    /// A hub service's recorded arguments, as `service install` stores them.
+    String hubServiceArgs(List<String> extra) => jsonEncode([
+      'hub',
+      'start',
+      '--host',
+      '0.0.0.0',
+      '--port',
+      '9443',
+      '--cert',
+      cert('localhost.crt'),
+      '--key',
+      cert('localhost.key'),
+      ...extra,
+      '--no-config',
+    ]);
+
+    test('from a service: tokens into private files, then it checks', () async {
+      var r = await omnyshell([
+        'config',
+        'generate',
+        'hub',
+        '--from-service-args',
+        hubServiceArgs([
+          '--grant-token',
+          'alice:s3cret:admin,ops',
+          '--grant-token',
+          'alice:other:dev',
+          '--tunnel-port-range',
+          '20000-20100',
+        ]),
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final file = p.join(omnyHome, 'hub.yaml');
+      expect(r.stdout, contains('Wrote $file from the installed hub service.'));
+      final text = File(file).readAsStringSync();
+      // The default host is left out; the tokens are not in the file.
+      expect(text, isNot(contains('\nhost:')));
+      expect(text, contains('\nport: 9443'));
+      expect(text, contains('roles: ["admin", "ops"]'));
+      expect(text, isNot(contains('s3cret')));
+      for (final (name, token) in [
+        ('alice.token', 's3cret'),
+        ('alice_2.token', 'other'),
+      ]) {
+        final tokenFile = File(p.join(omnyHome, name));
+        expect(tokenFile.readAsStringSync().trim(), token);
+        expect(tokenFile.statSync().modeString(), 'rw-------');
+      }
+      expect(File(file).statSync().modeString(), 'rw-------');
+
+      r = await omnyshell(['config', 'check', 'hub']);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      r = await omnyshell(['config', 'show', 'hub']);
+      expect(r.stdout, contains('alice [admin, ops], token: file'));
+      expect(r.stdout, contains('20000-20100 (file)'));
+    });
+
+    test('--dry-run prints it, tokens masked, and writes nothing', () async {
+      final r = await omnyshell([
+        'config',
+        'generate',
+        'hub',
+        '--dry-run',
+        '--inline-tokens',
+        '--from-service-args',
+        hubServiceArgs(['--grant-token', 'alice:s3cret:admin']),
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains('token: "••••"'));
+      expect('${r.stdout}${r.stderr}', isNot(contains('s3cret')));
+      expect(Directory(omnyHome).existsSync(), isFalse);
+    });
+
+    test('replaces nothing unless forced', () async {
+      final args = [
+        'config',
+        'generate',
+        'hub',
+        '--from-service-args',
+        hubServiceArgs(['--grant-token', 'alice:s3cret:admin']),
+      ];
+      expect((await omnyshell(args)).exitCode, 0);
+      var r = await omnyshell(args);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('already exists'));
+
+      // Another token in alice.token is never overwritten silently.
+      File(p.join(omnyHome, 'hub.yaml')).deleteSync();
+      File(p.join(omnyHome, 'alice.token')).writeAsStringSync('in-use\n');
+      r = await omnyshell(args);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('alice.token holds another token'));
+      r = await omnyshell([...args, '--force']);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(
+        File(p.join(omnyHome, 'alice.token')).readAsStringSync().trim(),
+        's3cret',
+      );
+    });
+
+    test(
+      'from the start flags given; a node token goes to node.token',
+      () async {
+        final r = await omnyshell([
+          'config',
+          'generate',
+          'node',
+          '--hub',
+          'wss://hub.example.com:8443',
+          '--id',
+          '007',
+          '--name',
+          'Web #2',
+          '--label',
+          'note=a, b',
+          '--principal',
+          'svc',
+          '--token',
+          'n0de-s3cret',
+          '--pty-backend',
+          'none',
+        ]);
+        expect(r.exitCode, 0, reason: '${r.stderr}');
+        expect(r.stdout, contains('from the flags given'));
+        expect(
+          File(p.join(omnyHome, 'node.token')).readAsStringSync().trim(),
+          'n0de-s3cret',
+        );
+        final shown = await omnyshell(['config', 'show', 'node']);
+        final out = '${shown.stdout}';
+        expect(out, contains('007 (file)'));
+        expect(out, contains('Web #2 (file)'));
+        expect(out, contains('note=a, b (file)'));
+        expect(out, contains('none (file)'));
+        expect(out, isNot(contains('n0de-s3cret')));
+        final check = await omnyshell(['config', 'check', 'node']);
+        expect(check.exitCode, 0, reason: '${check.stderr}');
+      },
+    );
+
+    test('rejects flags of the other role, and --apply with flags', () async {
+      var r = await omnyshell(['config', 'generate', 'node', '--port', '1']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('--port is not a node option'));
+      r = await omnyshell([
+        'config',
+        'generate',
+        'node',
+        '--id',
+        'n1',
+        '--apply',
+      ]);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('give no start flags'));
+    });
+
+    test(
+      'a service already on a config file has nothing to generate',
+      () async {
+        final r = await omnyshell([
+          'config',
+          'generate',
+          'node',
+          '--from-service-args',
+          jsonEncode(['node', 'start', '--config', '/etc/node.yaml']),
+        ]);
+        expect(r.exitCode, 1);
+        expect(r.stderr, contains('already runs from /etc/node.yaml'));
+      },
+    );
+
+    test('no service installed and no flags: says so', () async {
+      final r = await omnyshell(['config', 'generate', 'node']);
+      expect(r.exitCode, 1);
+      expect(r.stderr, contains('not installed'));
+    });
+  });
+
   group('precedence and opting out', () {
     test('a TLS flag replaces the file\'s whole TLS choice', () async {
       final tls = Directory(p.join(home.path, 'tls'))..createSync();

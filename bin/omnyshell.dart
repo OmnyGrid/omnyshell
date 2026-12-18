@@ -404,6 +404,8 @@ void _addHubOptions(ArgParser parser, {bool includeKey = true}) {
     ..addMultiOption(
       'grant-token',
       help: 'Token grant as "principal:token:role1,role2"',
+      // Its roles are comma-separated: one flag is one grant.
+      splitCommas: false,
     )
     ..addOption(
       'tunnel-port-range',
@@ -461,7 +463,12 @@ void _addNodeExtraOptions(ArgParser parser) {
   parser
     ..addOption('id', help: 'Node id (required)')
     ..addOption('name', help: 'Display name')
-    ..addMultiOption('label', help: 'Label as key=value')
+    ..addMultiOption(
+      'label',
+      help: 'Label as key=value',
+      // A value may hold commas: one flag is one label.
+      splitCommas: false,
+    )
     ..addOption('shell', help: 'Default shell override')
     ..addOption(
       'profile',
@@ -3262,6 +3269,7 @@ class ConfigCommand extends Command<void> {
     addSubcommand(ConfigShowCommand());
     addSubcommand(ConfigCheckCommand());
     addSubcommand(ConfigInitCommand());
+    addSubcommand(ConfigGenerateCommand());
   }
 
   @override
@@ -3591,6 +3599,328 @@ class ConfigInitCommand extends _ConfigRoleCommand {
       ].join('\n'),
     );
   }
+}
+
+class ConfigGenerateCommand extends _ConfigRoleCommand {
+  ConfigGenerateCommand() {
+    _addServiceRoleOptions(argParser);
+    argParser
+      ..addFlag(
+        'force',
+        negatable: false,
+        help:
+            'Replace an existing file (kept as <file>.bak) and token files '
+            'that hold another token.',
+      )
+      ..addFlag(
+        'dry-run',
+        negatable: false,
+        help: 'Print the file instead of writing it (tokens masked).',
+      )
+      ..addFlag(
+        'inline-tokens',
+        negatable: false,
+        help:
+            'Write tokens into the file instead of private token files '
+            'beside it.',
+      )
+      ..addFlag(
+        'apply',
+        negatable: false,
+        help:
+            'Then switch the installed service to the file (it restarts if '
+            'running), keeping its scope and environment.',
+      )
+      // The recorded arguments of a service, as a JSON list, instead of
+      // asking the service manager: for tests.
+      ..addOption('from-service-args', hide: true);
+  }
+
+  @override
+  String get name => 'generate';
+
+  @override
+  List<String> get aliases => const ['import'];
+
+  @override
+  String get description =>
+      'Write the Hub/Node configuration file from its current settings: the '
+      'installed service\'s flags, or the start flags given here.';
+
+  @override
+  String? get usageFooter => _usageExamples([
+    'omnyshell config generate node                 # from the node service',
+    'omnyshell config generate node --dry-run       # print it first',
+    'omnyshell config generate hub --apply          # then run the service from it',
+    'omnyshell config generate node --hub wss://hub:8443 --id web-01 --principal svc --token "\$T"',
+  ]);
+
+  /// This command's own options; every other option is a start flag.
+  static const _ownOptions = {
+    'help',
+    'config',
+    'force',
+    'dry-run',
+    'inline-tokens',
+    'apply',
+    'from-service-args',
+  };
+
+  /// The flags that hold a path, made absolute so the file works from
+  /// anywhere.
+  static const _pathFlags = {
+    'tls-dir',
+    'cert',
+    'key',
+    'authorized-keys',
+    'tunnel-tls-dir',
+    'ai-config',
+    'ca',
+    'profile',
+  };
+
+  @override
+  Future<void> run() async {
+    final args = argResults!;
+    final role = this.role;
+    final given = [
+      for (final option in args.options)
+        if (!_ownOptions.contains(option) && args.wasParsed(option)) option,
+    ];
+    final serviceArgsJson = args['from-service-args'] as String?;
+    final apply = args['apply'] as bool;
+
+    // The settings: the start flags given here, else the service's.
+    final _Options source;
+    final String origin;
+    ({svc.ServiceDescriptor descriptor, svc.ServiceStatus status})? service;
+    if (given.isNotEmpty) {
+      if (apply) {
+        throw _CliError(
+          '--apply switches the installed service: give no start flags',
+        );
+      }
+      final roleFlags = {
+        for (final key in serverConfigKeys(role)) key.flag,
+        'profile-sync',
+      };
+      for (final option in given) {
+        if (!roleFlags.contains(option)) {
+          throw _CliError('--$option is not a ${role.name} option');
+        }
+      }
+      source = _GivenOptions(args);
+      origin = 'the flags given to `config generate`';
+    } else {
+      final List<String> recorded;
+      if (serviceArgsJson != null) {
+        recorded = (jsonDecode(serviceArgsJson) as List).cast<String>();
+      } else {
+        final found = await _installedServiceForThisExecutable(
+          _serviceManager(),
+          role.name,
+        );
+        service = found;
+        recorded = found.descriptor.arguments;
+      }
+      source = _GivenOptions(_parseServiceArgs(role, recorded));
+      origin = 'the installed ${role.name} service';
+    }
+
+    // Where: --config, else the default file of the service's own home (or
+    // yours).
+    final found = lookupServerConfig(
+      role,
+      explicit: (args['config'] as String?)?.trim(),
+      home: service?.descriptor.environment['OMNYSHELL_HOME'],
+    );
+    final path = found.path ?? found.steps.last.path!;
+    final dir = p.dirname(path);
+
+    final values = <String, Object>{};
+    for (final key in serverConfigKeys(role)) {
+      final flag = key.flag;
+      if (flag == 'grant-token' || flag == 'token') continue;
+      final value = source[flag];
+      if (value is String && value.isNotEmpty) {
+        values[flag] = _pathFlags.contains(flag)
+            ? p.normalize(p.absolute(expandUserHome(value)))
+            : value;
+      } else if (value is List && value.isNotEmpty) {
+        values[flag] = value.cast<String>();
+      } else if (value == true) {
+        values[flag] = true;
+      }
+    }
+
+    // Tokens: into private files beside the config, unless inline.
+    final inline = args['inline-tokens'] as bool;
+    final dryRun = args['dry-run'] as bool;
+    final force = args['force'] as bool;
+    final tokenFiles = <String, String>{}; // path → token
+    final usedNames = <String>{};
+    ServerTokenRef refFor(String token, String baseName) {
+      if (inline) {
+        return (key: 'token', value: dryRun ? '••••' : token);
+      }
+      final safe = baseName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+      var name = safe;
+      // Two grants for one principal get admin.token, admin_2.token, …
+      for (var n = 2; usedNames.contains(name); n++) {
+        name = '${safe}_$n';
+      }
+      usedNames.add(name);
+      final file = p.join(dir, '$name.token');
+      tokenFiles[file] = token;
+      // Relative to the config, which the loader resolves against.
+      return (key: 'token_file', value: '$name.token');
+    }
+
+    final grants = [
+      for (final grant in _parseGrantFlags(
+        source['grant-token'] as List<String>? ?? const [],
+      ))
+        (
+          principal: grant.principal,
+          roles: grant.roles,
+          token: refFor(grant.token, grant.principal),
+        ),
+    ];
+    final nodeTokenValue = source['token'] as String?;
+    final nodeToken = nodeTokenValue == null || nodeTokenValue.isEmpty
+        ? null
+        : refFor(nodeTokenValue, 'node');
+
+    final text = renderServerConfig(
+      role,
+      values,
+      grants: grants,
+      nodeToken: nodeToken,
+      header: [
+        'omnyshell ${role.name} configuration, generated from $origin',
+        'by `omnyshell config generate` $omnyShellVersion. Flags given to',
+        '`${role.name} start` override it. Check it with:',
+        '  omnyshell config check ${role.name}'
+            '${found.source == '--config' ? ' --config $path' : ''}',
+      ],
+    );
+    // Never write a file that would not parse.
+    try {
+      parseServerConfig(role, text, path: path, resolveSecrets: false);
+    } on ServerConfigException catch (e) {
+      throw _CliError('the generated file would be invalid: $e');
+    }
+
+    if (dryRun) {
+      stdout.write(text);
+      for (final file in tokenFiles.keys) {
+        stderr.writeln('(would write a token to $file)');
+      }
+      return;
+    }
+
+    // Refuse to replace anything unless forced: the file, or a token file
+    // holding another token (which may be in use).
+    final target = File(path);
+    if (target.existsSync() && !force) {
+      throw _CliError('$path already exists (use --force to replace it)');
+    }
+    for (final MapEntry(key: file, value: token) in tokenFiles.entries) {
+      final existing = File(file);
+      if (existing.existsSync() &&
+          existing.readAsStringSync().trim() != token &&
+          !force) {
+        throw _CliError(
+          '$file holds another token (use --force to replace it)',
+        );
+      }
+    }
+    try {
+      if (target.existsSync()) {
+        writePrivateFile('$path.bak', target.readAsStringSync());
+      }
+      for (final MapEntry(key: file, value: token) in tokenFiles.entries) {
+        writePrivateFile(file, '$token\n');
+      }
+      writePrivateFile(path, text);
+      // Read back as `<role> start --config` will, tokens included.
+      loadServerConfig(role, path);
+    } on ServerConfigException catch (e) {
+      throw _CliError(e.message);
+    }
+    stdout.writeln(
+      [
+        'Wrote $path from $origin.',
+        for (final file in tokenFiles.keys) 'Wrote a token to $file.',
+      ].join('\n'),
+    );
+
+    final installed = service;
+    if (apply && installed != null) {
+      final descriptor = svc.ServiceDescriptor.forCurrentExecutable(
+        packageName: _servicePackage,
+        serviceName: role.name,
+        arguments: [role.name, 'start', '--config', path],
+        environment: installed.descriptor.environment,
+        scope: installed.descriptor.scope,
+        restart: svc.RestartPolicy.always,
+      );
+      await _runService(() => _serviceManager().reconfigure(descriptor));
+      stdout.writeln(
+        'The ${role.name} service now runs `${role.name} start --config '
+        '$path`.',
+      );
+    } else if (installed != null) {
+      final scope = installed.descriptor.scope == svc.ServiceScope.system
+          ? ' --system'
+          : '';
+      final home = installed.descriptor.environment['OMNYSHELL_HOME'];
+      final dataDir =
+          home == null || (scope.isNotEmpty && home == '/var/lib/omnyshell')
+          ? ''
+          : ' --data-dir $home';
+      stdout.writeln(
+        'Switch the service to it with `omnyshell service reconfigure '
+        '${role.name} --config $path$scope$dataDir` (or re-run with --apply).',
+      );
+    }
+  }
+}
+
+/// Parses a service's recorded `<role> start …` [arguments] with [role]'s
+/// start options.
+ArgResults _parseServiceArgs(ServerRole role, List<String> arguments) {
+  final parser = ArgParser();
+  switch (role) {
+    case ServerRole.hub:
+      _addHubOptions(parser);
+    case ServerRole.node:
+      _addConnectionOptions(parser);
+      _addNodeExtraOptions(parser);
+  }
+  _addConfigOption(parser, role.name);
+  final start =
+      arguments.length >= 2 &&
+          arguments[0] == role.name &&
+          arguments[1] == 'start'
+      ? arguments.skip(2).toList()
+      : arguments;
+  final ArgResults results;
+  try {
+    results = parser.parse(start);
+  } on FormatException catch (e) {
+    throw _CliError(
+      'cannot read the ${role.name} service\'s arguments: ${e.message}',
+    );
+  }
+  final config = results['config'] as String?;
+  if (config != null && config.isNotEmpty) {
+    throw _CliError(
+      'the ${role.name} service already runs from $config; see '
+      '`omnyshell config show ${role.name} --config $config`',
+    );
+  }
+  return results;
 }
 
 // --- service (install Hub/Node as an OS service) ------------------------------

@@ -638,6 +638,164 @@ class _Parser {
   }
 }
 
+/// How a generated file gives a token: [key] is `token`, `token_env` or
+/// `token_file`, [value] the token, variable name or file path.
+typedef ServerTokenRef = ({String key, String value});
+
+/// A Hub token grant to render: its token given by [token].
+typedef ServerGrantSpec = ({
+  String principal,
+  Set<String> roles,
+  ServerTokenRef token,
+});
+
+/// Renders [role]'s configuration file from [values] (keyed by start flag,
+/// as [ServerFileConfig.values] holds them), the Hub's [grants], and a
+/// Node's [nodeToken]. [header] is written as comment lines at the top.
+///
+/// Every string is written JSON-quoted (a valid YAML double-quoted string),
+/// so it reads back exactly; a value equal to its built-in default
+/// ([serverConfigKeys]) is left out, so the file follows a later default
+/// rather than pinning today's. Parsing the result gives back [values]
+/// (minus those defaults).
+String renderServerConfig(
+  ServerRole role,
+  Map<String, Object> values, {
+  List<ServerGrantSpec> grants = const [],
+  ServerTokenRef? nodeToken,
+  List<String> header = const [],
+}) {
+  final defaults = {
+    for (final key in serverConfigKeys(role))
+      if (key.defaultText != null) key.flag: key.defaultText,
+  };
+
+  /// [flag]'s value unless absent, empty or its default.
+  Object? valueOf(String flag) {
+    final value = values[flag];
+    if (value == null || value == '' || value == false) return null;
+    if (value is List && value.isEmpty) return null;
+    if (value is String && defaults[flag] == value) return null;
+    return value;
+  }
+
+  final out = StringBuffer();
+  for (final line in header) {
+    out.writeln(line.isEmpty ? '#' : '# $line');
+  }
+  if (header.isNotEmpty) out.writeln();
+
+  String q(Object value) => jsonEncode('$value');
+
+  /// Writes `key: value` lines at [indent] for the present [entries]
+  /// (YAML key, flag), under [section] when given (only if any is present).
+  void scalars(
+    List<(String, String)> entries, {
+    String? section,
+    int indent = 0,
+  }) {
+    final present = [
+      for (final (key, flag) in entries)
+        if (valueOf(flag) case final value?) (key, value),
+    ];
+    if (present.isEmpty) return;
+    final pad = ' ' * indent;
+    var inner = pad;
+    if (section != null) {
+      out.writeln('$pad$section:');
+      inner = '$pad  ';
+    }
+    for (final (key, value) in present) {
+      out.writeln('$inner$key: ${value is bool ? value : q(value)}');
+    }
+  }
+
+  void token(ServerTokenRef ref, String pad) =>
+      out.writeln('$pad${ref.key}: ${q(ref.value)}');
+
+  switch (role) {
+    case ServerRole.hub:
+      // A port as a number, the way the starter writes it.
+      final port = valueOf('port');
+      scalars([('host', 'host')]);
+      if (port != null) {
+        out.writeln(
+          'port: ${RegExp(r'^\d+$').hasMatch('$port') ? port : q(port)}',
+        );
+      }
+      scalars([
+        ('dir', 'tls-dir'),
+        ('cert', 'cert'),
+        ('key', 'key'),
+      ], section: 'tls');
+      final keys = valueOf('authorized-keys');
+      if (keys != null || grants.isNotEmpty) {
+        out.writeln('auth:');
+        if (keys != null) out.writeln('  authorized_keys: ${q(keys)}');
+        if (grants.isNotEmpty) {
+          out.writeln('  tokens:');
+          for (final grant in grants) {
+            out.writeln('    - principal: ${q(grant.principal)}');
+            if (grant.roles.isNotEmpty) {
+              out.writeln('      roles: [${grant.roles.map(q).join(', ')}]');
+            }
+            token(grant.token, '      ');
+          }
+        }
+      }
+      final tunnelFlags = [
+        ('port_range', 'tunnel-port-range'),
+        ('public_host', 'tunnel-public-host'),
+        ('tls_dir', 'tunnel-tls-dir'),
+      ];
+      final cacheFlags = [
+        ('max_per_tunnel', 'tunnel-cache-max-per-tunnel'),
+        ('max_total', 'tunnel-cache-max-total'),
+      ];
+      if ([...tunnelFlags, ...cacheFlags].any((e) => valueOf(e.$2) != null)) {
+        out.writeln('tunnels:');
+        scalars(tunnelFlags, indent: 2);
+        scalars(cacheFlags, section: 'cache', indent: 2);
+      }
+      scalars([('ai_config', 'ai-config')]);
+    case ServerRole.node:
+      scalars([('hub', 'hub'), ('id', 'id'), ('name', 'name')]);
+      final labels = valueOf('label');
+      if (labels is List) {
+        out.writeln('labels:');
+        for (final label in labels) {
+          final text = '$label';
+          final i = text.indexOf('=');
+          if (i <= 0) continue;
+          out.writeln(
+            '  ${q(text.substring(0, i))}: ${q(text.substring(i + 1))}',
+          );
+        }
+      }
+      final principal = valueOf('principal');
+      final keyFile = valueOf('key');
+      if (principal != null || nodeToken != null || keyFile != null) {
+        out.writeln('auth:');
+        if (principal != null) out.writeln('  principal: ${q(principal)}');
+        if (nodeToken != null) token(nodeToken, '  ');
+        if (keyFile != null) out.writeln('  key_file: ${q(keyFile)}');
+      }
+      scalars([
+        ('ca', 'ca'),
+        ('insecure_skip_verify', 'insecure-skip-verify'),
+      ], section: 'tls');
+      scalars([
+        ('shell', 'shell'),
+        ('pty_backend', 'pty-backend'),
+        ('profile', 'profile'),
+      ]);
+      if (values['no-profile-sync'] == true) {
+        out.writeln('profile_sync: false');
+      }
+  }
+  return out.toString();
+}
+
 /// A new random token: 32 bytes from a secure source, as 64 hex digits.
 String generateServerToken() {
   final random = Random.secure();

@@ -1,3 +1,29 @@
+## 1.72.0
+
+### Added
+
+- **`omnyshell config generate <hub|node>`** (alias `import`) writes the
+  configuration file from the current settings. They come from the
+  installed service's recorded flags, or from start flags given to the
+  command.
+  - **Tokens:** each goes to a private file beside the config
+    (`node.token`, `<principal>.token`), named with `token_file`.
+    `--inline-tokens` keeps them in the file instead.
+  - **Defaults:** values equal to a built-in default are left out.
+  - **Preview:** `--dry-run` prints the file with tokens masked.
+  - **Overwriting:** an existing file, or a token file holding another
+    token, is replaced only with `--force` (keeping a `.bak`).
+  - **Switching the service:** `--apply` makes the service run
+    `<role> start --config <file>`, keeping its scope and environment.
+    Without it, the command prints the `service reconfigure` line to run.
+
+### Fixed
+
+- **A `--grant-token` with several roles (`alice:token:admin,ops`) was split
+  at the comma.** It became the grant `alice:token:admin`, and the `ops`
+  role was dropped. One flag is now one grant, with all its roles. `--label`
+  values may hold commas the same way.
+
 ## 1.71.0
 
 ### Added

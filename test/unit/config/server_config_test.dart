@@ -507,6 +507,116 @@ profile_sync: false
     });
   });
 
+  group('renderServerConfig', () {
+    test('a hub file reads back as the values it was rendered from', () {
+      final values = <String, Object>{
+        'host': '127.0.0.1',
+        'port': '9443',
+        'cert': '/etc/certs/server.crt',
+        'key': '/etc/certs/server.key',
+        'authorized-keys': '/etc/omny/authorized_keys',
+        'tunnel-port-range': '20000-20100',
+        'tunnel-public-host': 'tunnels.example.com',
+        'tunnel-tls-dir': '/etc/tunnels',
+        'tunnel-cache-max-per-tunnel': '16MiB',
+        'tunnel-cache-max-total': '0',
+        'ai-config': '/etc/omny/ai.yaml',
+      };
+      final text = renderServerConfig(
+        ServerRole.hub,
+        values,
+        grants: [
+          (
+            principal: 'alice',
+            roles: {'admin', 'ops'},
+            token: (key: 'token', value: 'in"line #1'),
+          ),
+          (
+            principal: 'bob',
+            roles: <String>{},
+            token: (key: 'token_env', value: 'BOB_TOKEN'),
+          ),
+        ],
+        header: ['generated', ''],
+      );
+      expect(text, startsWith('# generated\n#\n\n'));
+      final config = hub(text, env: {'BOB_TOKEN': 'b'});
+      expect(config.values, values);
+      expect(
+        [for (final g in config.grants) '${g.principal}:${g.token}'],
+        ['alice:in"line #1', 'bob:b'],
+      );
+      expect(config.grants.first.roles, {'admin', 'ops'});
+    });
+
+    test('a node file reads back, labels and flags included', () {
+      final values = <String, Object>{
+        'hub': 'wss://hub.example.com:8443',
+        'id': '007',
+        'name': 'Web #2: "edge"',
+        'label': ['env=prod', 'note=a, b', 'version=1.10'],
+        'principal': 'svc',
+        'ca': '/etc/ca.crt',
+        'insecure-skip-verify': true,
+        'shell': '/bin/zsh',
+        'pty-backend': 'none',
+        'profile': '/etc/profile.yaml',
+        'no-profile-sync': true,
+      };
+      final text = renderServerConfig(
+        ServerRole.node,
+        values,
+        nodeToken: (key: 'token_file', value: 'node.token'),
+      );
+      File(p.join(dir.path, 'conf', 'node.token'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('n\n');
+      final config = node(text);
+      expect(config.values, {...values, 'token': 'n'});
+    });
+
+    test('built-in defaults, empty values and false are left out', () {
+      final text = renderServerConfig(ServerRole.hub, {
+        'host': '0.0.0.0',
+        'port': '8443',
+        'tunnel-cache-max-total': '128MiB',
+        'tls-dir': '/tls',
+        'ai-config': '',
+      });
+      expect(text, isNot(contains('host')));
+      expect(text, isNot(contains('port')));
+      expect(text, isNot(contains('tunnels')));
+      expect(text, isNot(contains('ai_config')));
+      expect(hub(text).values, {'tls-dir': '/tls'});
+      final nodeText = renderServerConfig(ServerRole.node, {
+        'hub': 'wss://127.0.0.1:8443',
+        'pty-backend': 'script',
+        'insecure-skip-verify': false,
+        'id': 'n1',
+      });
+      expect(node(nodeText).values, {'id': 'n1'});
+    });
+
+    test('an odd port is quoted, so the parser reports it', () {
+      final text = renderServerConfig(ServerRole.hub, {'port': 'http'});
+      expect(text, contains('port: "http"'));
+      fails(() => hub(text), ['port']);
+    });
+
+    test('a node key file goes under auth', () {
+      final text = renderServerConfig(ServerRole.node, {
+        'principal': 'svc',
+        'key': '/etc/node.key',
+      });
+      expect(node(text).values, {'principal': 'svc', 'key': '/etc/node.key'});
+    });
+
+    test('nothing to say renders an empty (valid) file', () {
+      expect(renderServerConfig(ServerRole.node, const {}), isEmpty);
+      expect(node('').values, isEmpty);
+    });
+  });
+
   group('files on disk', () {
     test('loadServerConfig reports a missing file', () {
       fails(

@@ -46,6 +46,24 @@ void main() {
     expect(r.stdout.toString(), contains('--no-config'));
   });
 
+  test('a grant with several roles stays one grant', () async {
+    final r = await _omnyshell([
+      'service',
+      'install',
+      'hub',
+      '--cert',
+      '/tmp/hub.crt',
+      '--key',
+      '/tmp/hub.key',
+      '--grant-token',
+      'alice:s3cret:admin,ops',
+      '--dry-run',
+    ]);
+    expect(r.exitCode, 0, reason: r.stderr.toString());
+    // Not split at the comma into "alice:s3cret:admin" and "ops".
+    expect(r.stdout.toString(), contains('alice:s3cret:admin,ops'));
+  });
+
   test('tunnel cache limits are kept only when set', () async {
     final base = [
       'service',
