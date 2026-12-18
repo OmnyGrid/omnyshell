@@ -46,6 +46,28 @@ void main() {
     expect(r.stdout.toString(), contains('--no-config'));
   });
 
+  test('tunnel cache limits are kept only when set', () async {
+    final base = [
+      'service',
+      'install',
+      'hub',
+      '--cert',
+      '/tmp/hub.crt',
+      '--key',
+      '/tmp/hub.key',
+      '--grant-token',
+      'a:t:admin',
+      '--dry-run',
+    ];
+    var r = await _omnyshell(base);
+    expect(r.exitCode, 0, reason: r.stderr.toString());
+    // The defaults are not pinned into the service.
+    expect(r.stdout.toString(), isNot(contains('tunnel-cache')));
+    r = await _omnyshell([...base, '--tunnel-cache-max-total', '0']);
+    expect(r.exitCode, 0, reason: r.stderr.toString());
+    expect(r.stdout.toString(), contains('--tunnel-cache-max-total'));
+  });
+
   group('service install --dry-run', () {
     test(
       'hub renders the role command with absolute paths and grants',

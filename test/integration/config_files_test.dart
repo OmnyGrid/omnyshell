@@ -128,6 +128,29 @@ auth:
       expect(err, contains('authorized-keys: '));
     });
 
+    test('the variable names the file; show never prints a token', () async {
+      final named = p.join(home.path, 'elsewhere', 'node.yaml');
+      File(named)
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+hub: wss://h:1
+id: n1
+auth: {principal: svc, token: inline-n0de-s3cret}
+''');
+      Process.runSync('chmod', ['600', named]);
+      final extra = {'OMNYSHELL_NODE_CONFIG': named};
+      var r = await omnyshell(['config', 'path', 'node'], extra: extra);
+      expect(r.stdout, contains(r'* $OMNYSHELL_NODE_CONFIG'));
+      expect(r.stdout, contains('Using $named.'));
+      r = await omnyshell(['config', 'show', 'node'], extra: extra);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect(r.stdout, contains('•••• (inline)'));
+      expect('${r.stdout}${r.stderr}', isNot(contains('inline-n0de-s3cret')));
+      r = await omnyshell(['config', 'check', 'node'], extra: extra);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      expect('${r.stdout}${r.stderr}', isNot(contains('inline-n0de-s3cret')));
+    });
+
     test('a typo is reported with its key', () async {
       writeConfig('node.yaml', 'hub: wss://h:1\nlables:\n  a: b\n');
       final r = await omnyshell(['config', 'check', 'node']);
