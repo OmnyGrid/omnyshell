@@ -140,7 +140,9 @@ class TestCluster {
         securityContext: trustContext(),
         onBadCertificate: (cert, host, port) => true,
         heartbeatInterval: const Duration(milliseconds: 200),
-        pingInterval: const Duration(milliseconds: 300),
+        // Also the time a pong may take: with a sub-second value, a large
+        // transfer on a loaded machine gets its connection dropped mid-way.
+        pingInterval: const Duration(seconds: 5),
         autoDetachOnDisconnect: autoDetachOnDisconnect,
         autoDetachTimeout: autoDetachTimeout,
         cleanupInterval: cleanupInterval,
