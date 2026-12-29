@@ -3,6 +3,9 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+// Browser-safe, unlike the rest of omnyhub: the web client uses this file too.
+import 'package:omnyhub/omnyhub_compression.dart' show PayloadCompression;
+
 import '../../domain/auth/principal.dart';
 import '../../domain/backend/pty_spec.dart';
 import '../../domain/backend/shell_family.dart';
@@ -583,8 +586,8 @@ class ClientRuntime {
           pty: pty,
           resumeSessionId: resumeSessionId,
           shellFamily: shellFamily,
-          compression: config.compression && payloadCompressionSupported
-              ? negotiateOutputCompression(kDeflateCompression, mode)
+          compression: config.compression && PayloadCompression.isSupported
+              ? negotiateOutputCompression(PayloadCompression.deflate, mode)
               : null,
         ),
       ),

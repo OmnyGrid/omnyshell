@@ -23,7 +23,7 @@ dependencies:
   http: ^1.6.0
   meta: ^1.19.0
   omnydrive: ^1.12.4
-  omnyhub: ^1.9.2
+  omnyhub: ^1.10.0
   omnytui: ^1.1.0
   path: ^1.9.1
   pointycastle: ^4.0.0

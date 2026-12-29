@@ -2,7 +2,6 @@
 library;
 
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -41,80 +40,6 @@ void main() {
     test('reads no request, or an unknown algorithm, as none', () {
       expect(negotiateOutputCompression(null, SessionMode.exec), isNull);
       expect(negotiateOutputCompression('zstd', SessionMode.exec), isNull);
-    });
-  });
-
-  group('inflatePayload', () {
-    test('restores what deflatePayload made', () {
-      for (final data in [_text(limit), _noise(limit), _text(1)]) {
-        expect(inflatePayload(deflatePayload(data), maxLength: limit), data);
-      }
-    });
-
-    /// [data] deflated behind a length field that states [length].
-    Uint8List stating(int length, List<int> data) {
-      final deflated = ZLibCodec(raw: true).encode(data);
-      final out = Uint8List(4 + deflated.length);
-      ByteData.sublistView(out).setUint32(0, length);
-      out.setAll(4, deflated);
-      return out;
-    }
-
-    void refuses(Uint8List payload, {String? reason}) => expect(
-      () => inflatePayload(payload, maxLength: limit),
-      throwsA(isA<ProtocolException>()),
-      reason: reason,
-    );
-
-    test('refuses a payload that expands beyond the limit', () {
-      final zeros = Uint8List(32 * 1024 * 1024);
-      final honest = stating(zeros.length, zeros);
-      expect(honest.length, lessThan(limit));
-      refuses(honest, reason: 'states its size');
-      refuses(stating(limit, zeros), reason: 'understates its size');
-    });
-
-    test('refuses a payload cut off at any point', () {
-      // dart:io alone would return the part that did arrive.
-      final whole = deflatePayload(_text(20000));
-      for (final keep in [0, 3, 4, 5, whole.length ~/ 2]) {
-        refuses(Uint8List.sublistView(whole, 0, keep), reason: '$keep bytes');
-      }
-    });
-
-    test('refuses a payload that holds less than it states', () {
-      refuses(stating(101, _text(100)));
-    });
-
-    test('reports corrupt data', () {
-      final corrupt = Uint8List.fromList([0, 0, 1, 0, ..._noise(500)]);
-      refuses(corrupt);
-    });
-  });
-
-  group('PayloadCompressor', () {
-    test('compresses text, but not a small payload', () {
-      final compressor = PayloadCompressor();
-      expect(compressor.compress(_text(4096))!.length, lessThan(400));
-      expect(
-        compressor.compress(_text(PayloadCompressor.minBytes - 1)),
-        isNull,
-      );
-    });
-
-    test('pauses on output that does not shrink, then tries again', () {
-      final compressor = PayloadCompressor();
-      for (var i = 0; i < PayloadCompressor.maxPoorResults; i++) {
-        expect(compressor.compress(_noise(4096)), isNull);
-      }
-      // Paused: even text goes as is, until the pause is over.
-      for (var i = 0; i < PayloadCompressor.pausedPayloads; i++) {
-        expect(compressor.compress(_text(4096)), isNull, reason: 'payload $i');
-      }
-      expect(compressor.compress(_text(4096)), isNotNull);
-      // That good result cleared the count: one poor result does not pause.
-      expect(compressor.compress(_noise(4096)), isNull);
-      expect(compressor.compress(_text(4096)), isNotNull);
     });
   });
 
@@ -243,6 +168,22 @@ void main() {
       final received = receiver.stdout.expand((b) => b).toList();
       await receiver.close();
       expect(await received, parts.expand((b) => b).toList());
+    });
+
+    test('reads a frame as released versions send it', () async {
+      // A whole stdout frame for channel 1, its payload made with Python's
+      // zlib. The payload format is omnyhub's: if this fails, an omnyhub update
+      // broke compatibility with released OmnyShell versions.
+      final wire = Uint8List.fromList([
+        0x01, 0x82, 0, 0, 0, 1, 0, 0, 0, 14, // header: compressed stdout
+        0, 0, 0, 23, // uncompressed length
+        0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x40, 0x27, 0x01, // DEFLATE
+      ]);
+      final channel = Channel(1, (_) {})
+        ..deliverData(FrameCodec.standard().decodeData(wire));
+      final output = channel.stdout.expand((b) => b).toList();
+      await channel.close();
+      expect(utf8.decode(await output), 'hello hello hello hello');
     });
 
     test('a corrupt payload ends the session, saying why', () async {

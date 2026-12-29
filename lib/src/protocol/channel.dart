@@ -2,8 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../shared/errors/omnyshell_exception.dart';
-import 'channel_compression.dart';
+// Browser-safe, unlike the rest of omnyhub: the web client uses this file too.
+import 'package:omnyhub/omnyhub_compression.dart';
+
 import 'control_message.dart';
 import 'data_opcode.dart';
 import 'frame_codec.dart';
@@ -50,7 +51,7 @@ class Channel {
   bool _closed = false;
 
   /// Compresses outbound stdout/stderr; `null` until compression is agreed on.
-  PayloadCompressor? _outputCompressor;
+  AdaptiveCompressor? _outputCompressor;
 
   /// Set once an inbound payload could not be decompressed: what follows it is
   /// dropped, since the stream already has a hole.
@@ -93,7 +94,7 @@ class Channel {
 
   /// Compresses [sendStdout]/[sendStderr] data from here on, where it pays off.
   /// Call it only when the peer agreed to receive compressed payloads.
-  void enableOutputCompression() => _outputCompressor ??= PayloadCompressor();
+  void enableOutputCompression() => _outputCompressor ??= AdaptiveCompressor();
 
   /// Sends a channel-scoped control [message].
   void sendControl(ControlMessage message) {
@@ -190,9 +191,13 @@ class Channel {
     final Uint8List data;
     try {
       data = frame.compressed
-          ? inflatePayload(frame.payload, maxLength: FrameCodec.maxDataPayload)
+          ? PayloadCompression.decompress(
+              frame.payload,
+              maxLength: FrameCodec.maxDataPayload,
+            )
           : frame.payload;
     } on ProtocolException catch (e) {
+      // omnyhub's exception, not OmnyShell's own of the same name.
       _failInbound(e.message);
       return;
     }

@@ -16,6 +16,12 @@
     `ClientConfig.compression`, and `RemoteSession.outputCompressed` to see
     what was agreed. A `HubBroker` mounted on another Hub has it on too.
 
+### Changed
+
+- Requires `omnyhub` ^1.10.0, which supplies the compression
+  (`PayloadCompression`, `AdaptiveCompressor`). It also keeps the Hub running
+  when a service mounted next to it fails while accepting a connection.
+
 ## 1.72.0
 
 ### Added
