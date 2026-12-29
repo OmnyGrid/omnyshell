@@ -573,6 +573,10 @@ class ClientRuntime {
     _ensureConnected();
     final Channel channel = _mux!.open();
     final session = RemoteSession(channel, mode);
+    final compression = config.compression && PayloadCompression.isSupported
+        ? negotiateOutputCompression(PayloadCompression.deflate, mode)
+        : null;
+    if (compression != null) channel.acceptCompressedOutput();
     _connection!.send(
       ControlFrame(
         SessionOpen(
@@ -586,9 +590,7 @@ class ClientRuntime {
           pty: pty,
           resumeSessionId: resumeSessionId,
           shellFamily: shellFamily,
-          compression: config.compression && PayloadCompression.isSupported
-              ? negotiateOutputCompression(PayloadCompression.deflate, mode)
-              : null,
+          compression: compression,
         ),
       ),
     );

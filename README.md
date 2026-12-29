@@ -550,12 +550,6 @@ profile_sync: true
 | `compression: false` | `--no-compression` |
 | `ai_config` | `--ai-config` |
 
-**Output compression.** Nodes compress shell and command output, which saves
-bandwidth on slow or metered links. It needs a Hub, node and CLI of 1.73.0 or
-newer; any other combination, and the browser client, works uncompressed.
-Transfers and drives already gzip their own data, and tunnels are relayed as
-they are. `--no-compression` on the Hub turns it off for everyone.
-
 | `node.yaml` key | `node start` flag |
 |---|---|
 | `hub`, `id`, `name` | `--hub`, `--id`, `--name` |
@@ -564,6 +558,12 @@ they are. `--no-compression` on the Hub turns it off for everyone.
 | `tls.ca`, `tls.insecure_skip_verify` | `--ca`, `--insecure-skip-verify` |
 | `shell`, `pty_backend`, `profile` | `--shell`, `--pty-backend`, `--profile` |
 | `profile_sync: false` | `--no-profile-sync` |
+
+**Output compression.** Nodes compress shell and command output, which saves
+bandwidth on slow or metered links. It needs a Hub, node and CLI of 1.73.0 or
+newer; any other combination, and the browser client, works uncompressed.
+Transfers and drives already gzip their own data, and tunnels are relayed as
+they are. `--no-compression` on the Hub turns it off for everyone.
 
 **Tokens.** Give each token in one of three ways:
 - **`token_file`** (recommended): a file holding only the token, readable by

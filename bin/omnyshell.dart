@@ -3789,6 +3789,11 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
     for (final key in serverConfigKeys(role)) {
       final flag = key.flag;
       if (flag == 'grant-token' || flag == 'token') continue;
+      // Given both `--no-x` and `--x`, the start command goes by `--x`.
+      if (flag == 'no-compression' && source['compression'] == true ||
+          flag == 'no-profile-sync' && source['profile-sync'] == true) {
+        continue;
+      }
       final value = source[flag];
       if (value is String && value.isNotEmpty) {
         values[flag] = _pathFlags.contains(flag)

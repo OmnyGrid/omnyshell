@@ -1836,6 +1836,12 @@ class _TunnelLink {
   /// bytes have been accepted by the OS.
   void onExposerData(DataFrame frame) {
     if (_closed || frame.opcode != DataOpcode.stdout) return;
+    if (frame.compressed) {
+      // Tunnels never agree on compression, and the consumer is a plain TCP
+      // client: it would get the compressed bytes as if they were the data.
+      close(notifyExposer: true, reason: 'protocol_error');
+      return;
+    }
     final payload = frame.payload;
     final relay = _relay;
     if (relay != null) {

@@ -95,6 +95,8 @@ so for small ones and for output that does not shrink. Credit
 (`channel.window`) always counts **uncompressed** bytes. A receiver closes the
 channel (`reason: error`) on a payload that is corrupt or does not expand to
 exactly the length it states, so a cut-off one is not taken for shorter output.
+It does the same on compressed output it did not ask for, and on any compressed
+stdin.
 The Hub relays compressed payloads untouched.
 
 A future direct-resolution strategy lets a client connect straight to a node

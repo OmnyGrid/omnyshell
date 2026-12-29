@@ -53,6 +53,9 @@ class Channel {
   /// Compresses outbound stdout/stderr; `null` until compression is agreed on.
   AdaptiveCompressor? _outputCompressor;
 
+  /// Whether inbound stdout/stderr may be compressed.
+  bool _acceptsCompressedOutput = false;
+
   /// Set once an inbound payload could not be decompressed: what follows it is
   /// dropped, since the stream already has a hole.
   bool _inboundFailed = false;
@@ -95,6 +98,13 @@ class Channel {
   /// Compresses [sendStdout]/[sendStderr] data from here on, where it pays off.
   /// Call it only when the peer agreed to receive compressed payloads.
   void enableOutputCompression() => _outputCompressor ??= AdaptiveCompressor();
+
+  /// Lets the peer send compressed stdout/stderr. Call it before asking the
+  /// peer for compression: its output may arrive right behind its answer.
+  ///
+  /// Without this a compressed payload ends the session, so a peer cannot use
+  /// compression to make this side expand data it never asked for.
+  void acceptCompressedOutput() => _acceptsCompressedOutput = true;
 
   /// Sends a channel-scoped control [message].
   void sendControl(ControlMessage message) {
@@ -188,6 +198,11 @@ class Channel {
   /// Delivers an inbound data [frame] to the matching stream.
   void deliverData(DataFrame frame) {
     if (_closed || _inboundFailed) return;
+    if (frame.compressed &&
+        (!_acceptsCompressedOutput || frame.opcode == DataOpcode.stdin)) {
+      _failInbound('Unexpected compressed payload');
+      return;
+    }
     final Uint8List data;
     try {
       data = frame.compressed
@@ -216,7 +231,7 @@ class Channel {
   /// Skipping the payload would silently lose output. A stream error would be
   /// no better: consumers treat those as the end of the output. So the reason
   /// goes to stderr and both ends see the channel close, which the session
-  /// reports as a failed exit.
+  /// reports as exit code -1.
   void _failInbound(String reason) {
     _inboundFailed = true;
     _add(_stderr, utf8.encode('omnyshell: session closed: $reason\n'));

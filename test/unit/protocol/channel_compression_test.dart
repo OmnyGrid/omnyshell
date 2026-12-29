@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:omnyhub/omnyhub_compression.dart' show PayloadCompression;
 import 'package:omnyshell/omnyshell.dart';
 import 'package:omnyshell/src/application/client/remote_session.dart';
 import 'package:omnyshell/src/protocol/channel_compression.dart';
@@ -160,7 +161,7 @@ void main() {
     });
 
     test('delivers compressed and plain frames in order', () async {
-      final receiver = Channel(1, (_) {});
+      final receiver = Channel(1, (_) {})..acceptCompressedOutput();
       final sender = Channel(1, (f) => receiver.deliverData(f as DataFrame))
         ..enableOutputCompression();
       final parts = [_text(9000), _text(10), _noise(5000), _text(9000)];
@@ -180,15 +181,50 @@ void main() {
         0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x40, 0x27, 0x01, // DEFLATE
       ]);
       final channel = Channel(1, (_) {})
+        ..acceptCompressedOutput()
         ..deliverData(FrameCodec.standard().decodeData(wire));
       final output = channel.stdout.expand((b) => b).toList();
       await channel.close();
       expect(utf8.decode(await output), 'hello hello hello hello');
     });
 
+    test(
+      'refuses compression it did not ask for, and always on stdin',
+      () async {
+        // Valid payloads, so that only the agreement can be the reason.
+        final payload = PayloadCompression.compress(_text(1000));
+        for (final (opcode, asked) in [
+          (DataOpcode.stdout, false),
+          (DataOpcode.stderr, false),
+          (DataOpcode.stdin, true),
+        ]) {
+          final sent = <OmnyShellFrame>[];
+          final channel = Channel(1, sent.add);
+          if (asked) channel.acceptCompressedOutput();
+          channel.deliverData(
+            DataFrame(
+              opcode: opcode,
+              channel: 1,
+              payload: payload,
+              compressed: true,
+            ),
+          );
+          final close = sent.whereType<ControlFrame>().single.message;
+          expect(close, isA<ChannelClose>(), reason: opcode.name);
+          expect((close as ChannelClose).message, contains('Unexpected'));
+          final received = Future.wait([
+            channel.stdin.length,
+            channel.stdout.length,
+          ]);
+          await channel.close();
+          expect(await received, [0, 0], reason: opcode.name);
+        }
+      },
+    );
+
     test('a corrupt payload ends the session, saying why', () async {
       final sent = <OmnyShellFrame>[];
-      final channel = Channel(5, sent.add);
+      final channel = Channel(5, sent.add)..acceptCompressedOutput();
       final session = RemoteSession(channel, SessionMode.exec);
       session.opened.ignore();
       final stdout = session.stdout.expand((b) => b).toList();

@@ -7,7 +7,9 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:omnyhub/omnyhub_compression.dart' show PayloadCompression;
 import 'package:omnyshell/omnyshell_client.dart';
+import 'package:omnyshell/omnyshell_hub.dart' show PortRange;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -57,9 +59,12 @@ class _CountingProxy {
 /// compression on *every* session, whatever its mode, as a client that does not
 /// know better might.
 class _GreedyConnection implements OmnyShellConnection {
-  _GreedyConnection(this._inner);
+  _GreedyConnection(this._inner, {this.compressSentData = false});
 
   final OmnyShellConnection _inner;
+
+  /// Also sends its own data compressed, which nothing ever allows.
+  final bool compressSentData;
   final List<DataFrame> received = [];
 
   @override
@@ -84,6 +89,12 @@ class _GreedyConnection implements OmnyShellConnection {
         shellFamily: open.shellFamily,
         compression: 'deflate',
       ),
+    ),
+    final DataFrame data when compressSentData => DataFrame(
+      opcode: data.opcode,
+      channel: data.channel,
+      payload: PayloadCompression.compress(data.payload),
+      compressed: true,
     ),
     _ => frame,
   });
@@ -204,6 +215,40 @@ void main() {
     await backend.sessions.single.complete(0);
     expect(await replay, contains(screenful.substring(2000)));
     expect(connection.received.first.compressed, isTrue);
+  });
+
+  test('a client that compresses its input has the session ended', () async {
+    final cluster = await TestCluster.start();
+    addTearDown(cluster.dispose);
+    final backend = FakeShellBackend();
+    await cluster.startNode(id: 'web-01', backend: backend);
+    final client = await cluster.connectClient(
+      wrap: (inner) => _GreedyConnection(inner, compressSentData: true),
+    );
+    final session = await client.openSession(nodeId: 'web-01', command: 'cat');
+    session.writeStdin(utf8.encode(output.substring(0, 1000)));
+    expect(await session.exitCode.timeout(_timeout), -1);
+  });
+
+  test('a tunnel closes instead of relaying compressed bytes', () async {
+    final cluster = await TestCluster.start(
+      tunnelPortRange: PortRange(28960, 28969),
+    );
+    addTearDown(cluster.dispose);
+    final target = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(target.close);
+    target.listen((socket) => socket.write('secret ' * 100));
+    // With a local tunnel the client is the one that sends the target's data.
+    final client = await cluster.connectClient(
+      wrap: (inner) => _GreedyConnection(inner, compressSentData: true),
+    );
+    final tunnel = await client.openTunnel(
+      targetPort: target.port,
+      local: true,
+    );
+    final consumer = await Socket.connect('127.0.0.1', tunnel.publicPort);
+    addTearDown(consumer.destroy);
+    expect(await consumer.expand((b) => b).toList().timeout(_timeout), isEmpty);
   });
 
   test('a transfer is refused compression and still works', () async {
