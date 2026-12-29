@@ -51,22 +51,44 @@ void main() {
       }
     });
 
+    /// [data] deflated behind a length field that states [length].
+    Uint8List stating(int length, List<int> data) {
+      final deflated = ZLibCodec(raw: true).encode(data);
+      final out = Uint8List(4 + deflated.length);
+      ByteData.sublistView(out).setUint32(0, length);
+      out.setAll(4, deflated);
+      return out;
+    }
+
+    void refuses(Uint8List payload, {String? reason}) => expect(
+      () => inflatePayload(payload, maxLength: limit),
+      throwsA(isA<ProtocolException>()),
+      reason: reason,
+    );
+
     test('refuses a payload that expands beyond the limit', () {
-      final bomb = Uint8List.fromList(
-        ZLibCodec(raw: true).encode(Uint8List(32 * 1024 * 1024)),
-      );
-      expect(bomb.length, lessThan(limit));
-      expect(
-        () => inflatePayload(bomb, maxLength: limit),
-        throwsA(isA<ProtocolException>()),
-      );
+      final zeros = Uint8List(32 * 1024 * 1024);
+      final honest = stating(zeros.length, zeros);
+      expect(honest.length, lessThan(limit));
+      refuses(honest, reason: 'states its size');
+      refuses(stating(limit, zeros), reason: 'understates its size');
+    });
+
+    test('refuses a payload cut off at any point', () {
+      // dart:io alone would return the part that did arrive.
+      final whole = deflatePayload(_text(20000));
+      for (final keep in [0, 3, 4, 5, whole.length ~/ 2]) {
+        refuses(Uint8List.sublistView(whole, 0, keep), reason: '$keep bytes');
+      }
+    });
+
+    test('refuses a payload that holds less than it states', () {
+      refuses(stating(101, _text(100)));
     });
 
     test('reports corrupt data', () {
-      expect(
-        () => inflatePayload(_noise(500), maxLength: limit),
-        throwsA(isA<ProtocolException>()),
-      );
+      final corrupt = Uint8List.fromList([0, 0, 1, 0, ..._noise(500)]);
+      refuses(corrupt);
     });
   });
 

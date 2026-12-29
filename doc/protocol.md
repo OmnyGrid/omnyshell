@@ -88,11 +88,13 @@ field or never send it, and an unknown algorithm name counts as none, so any mix
 of versions works. Transfers and drives gzip their own data and are always
 refused; tunnels never ask.
 
-Each compressed payload is an independent raw DEFLATE stream of at most 64 KiB
-of data, marked by the `0x80` bit of its frame. The sender may send any payload
-as is, and does so for small ones and for output that does not shrink. Credit
+A compressed payload is marked by the `0x80` bit of its frame. It holds the
+uncompressed length (big-endian uint32, at most 64 KiB) followed by an
+independent raw DEFLATE stream. The sender may send any payload as is, and does
+so for small ones and for output that does not shrink. Credit
 (`channel.window`) always counts **uncompressed** bytes. A receiver closes the
-channel (`reason: error`) on a payload that is corrupt or expands beyond 64 KiB.
+channel (`reason: error`) on a payload that is corrupt or does not expand to
+exactly the length it states, so a cut-off one is not taken for shorter output.
 The Hub relays compressed payloads untouched.
 
 A future direct-resolution strategy lets a client connect straight to a node

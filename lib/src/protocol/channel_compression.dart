@@ -1,9 +1,10 @@
 /// Compression of session output, one data-frame payload at a time.
 ///
 /// Only the channels that gain from it are compressed (see
-/// [negotiateOutputCompression]). Each payload is an independent raw DEFLATE
-/// stream, so a connection keeps no compression state between frames and any
-/// frame can be sent as is; `DataFrame.compressed` tells which were not.
+/// [negotiateOutputCompression]). Each payload is its uncompressed length and
+/// an independent raw DEFLATE stream, so a connection keeps no compression
+/// state between frames and any frame can be sent as is;
+/// `DataFrame.compressed` tells which were not.
 library;
 
 import 'dart:typed_data';
