@@ -15,6 +15,7 @@ import '../../domain/value_objects/principal_id.dart';
 import '../../infrastructure/auth/credential_provider.dart';
 import '../../infrastructure/transport/transport_factory.dart';
 import '../../protocol/channel.dart';
+import '../../protocol/channel_compression.dart';
 import '../../protocol/channel_multiplexer.dart';
 import '../../protocol/control_message.dart';
 import '../../protocol/omnyshell_connection.dart';
@@ -274,6 +275,11 @@ class ClientConfig {
   /// callers that need to distinguish should track their own intent.
   final void Function()? onDisconnected;
 
+  /// Whether to ask for the output of shell and command sessions compressed
+  /// (default `true`). Has no effect on the web, nor with a Hub or node that
+  /// refuses it or is older than 1.73.0.
+  final bool compression;
+
   /// Creates a client configuration.
   ClientConfig({
     required this.hubUri,
@@ -282,6 +288,7 @@ class ClientConfig {
     this.clock = const SystemClock(),
     this.logger,
     this.onDisconnected,
+    this.compression = true,
   });
 }
 
@@ -576,6 +583,9 @@ class ClientRuntime {
           pty: pty,
           resumeSessionId: resumeSessionId,
           shellFamily: shellFamily,
+          compression: config.compression && payloadCompressionSupported
+              ? negotiateOutputCompression(kDeflateCompression, mode)
+              : null,
         ),
       ),
     );

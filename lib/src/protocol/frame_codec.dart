@@ -29,6 +29,11 @@ class FrameCodec {
   /// larger writes; receivers reject anything larger as malformed.
   static const int maxDataPayload = 64 * 1024;
 
+  /// The bit of the opcode byte that marks a compressed payload
+  /// ([DataFrame.compressed]). A peer older than 1.73.0 would reject the frame,
+  /// which is why it is only used once compression was agreed on.
+  static const int compressedBit = 0x80;
+
   final Map<String, ControlDecoder> _decoders;
 
   FrameCodec._(this._decoders);
@@ -123,7 +128,7 @@ class FrameCodec {
     }
     final out = Uint8List(headerSize + payload.length);
     out[0] = frame.version & 0xFF;
-    out[1] = frame.opcode.wire & 0xFF;
+    out[1] = frame.opcode.wire | (frame.compressed ? compressedBit : 0);
     Bytes.writeUint32(out, 2, frame.channel);
     Bytes.writeUint32(out, 6, payload.length);
     out.setRange(headerSize, out.length, payload);
@@ -144,7 +149,8 @@ class FrameCodec {
       );
     }
     final version = data[0];
-    final opcode = DataOpcode.fromWire(data[1]);
+    final compressed = data[1] & compressedBit != 0;
+    final opcode = DataOpcode.fromWire(data[1] & ~compressedBit);
     final channel = Bytes.readUint32(data, 2);
     final declaredLen = Bytes.readUint32(data, 6);
     final actualLen = data.length - headerSize;
@@ -164,6 +170,7 @@ class FrameCodec {
       version: version,
       opcode: opcode,
       channel: channel,
+      compressed: compressed,
       payload: Uint8List.sublistView(data, headerSize),
     );
   }

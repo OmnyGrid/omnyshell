@@ -491,8 +491,8 @@ run.
   replaces a node's whole credential.
 - **Lists:** a list flag (`--label`, `--grant-token`) replaces the file's
   whole list.
-- **Turning a setting back off:** `--no-insecure-skip-verify` and
-  `--profile-sync` override a file that turns those on or off.
+- **Undoing a setting of the file:** `--no-insecure-skip-verify`,
+  `--profile-sync` and `--compression` override a file that says otherwise.
 - **Ignoring the file:** `--no-config` uses the flags alone.
 
 **Relative paths** in the file are relative to the file itself, and `~` is
@@ -518,6 +518,7 @@ tunnels:
   public_host: tunnels.example.com
   tls_dir: /etc/letsencrypt/live/tunnels.example.com
   cache: {max_per_tunnel: 32MiB, max_total: 128MiB}
+compression: true               # shell and command output
 ai_config: ~/.omnyshell/ai.yaml
 ```
 
@@ -546,7 +547,14 @@ profile_sync: true
 | `auth.tokens` | `--grant-token` (one entry per grant) |
 | `tunnels.port_range`, `tunnels.public_host`, `tunnels.tls_dir` | `--tunnel-port-range`, `--tunnel-public-host`, `--tunnel-tls-dir` |
 | `tunnels.cache.max_per_tunnel`, `tunnels.cache.max_total` | `--tunnel-cache-max-per-tunnel`, `--tunnel-cache-max-total` |
+| `compression: false` | `--no-compression` |
 | `ai_config` | `--ai-config` |
+
+**Output compression.** Nodes compress shell and command output, which saves
+bandwidth on slow or metered links. It needs a Hub, node and CLI of 1.73.0 or
+newer; any other combination, and the browser client, works uncompressed.
+Transfers and drives already gzip their own data, and tunnels are relayed as
+they are. `--no-compression` on the Hub turns it off for everyone.
 
 | `node.yaml` key | `node start` flag |
 |---|---|

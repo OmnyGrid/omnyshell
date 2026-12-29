@@ -12,6 +12,14 @@ client/node configs exists for certificate pinning and self-signed test
 certificates — it is `null` (standard verification) by default and should stay
 that way in production.
 
+**Output compression** (on by default for shell and command sessions) happens
+inside TLS. TLS hides content but not size, and a compressed size depends on the
+content. Someone who can both watch the encrypted link and influence what a
+command prints next to a secret could, in principle, learn about the secret from
+the sizes. Each payload (up to 64 KiB) is compressed separately, so nothing is
+compared across payloads, sessions or users. Where this matters, turn
+compression off on the Hub with `--no-compression` or `compression: false`.
+
 ## Authentication
 
 Authentication is pluggable via the `Authenticator` contract:

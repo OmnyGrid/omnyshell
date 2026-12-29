@@ -1,3 +1,21 @@
+## 1.73.0
+
+### Added
+
+- **Shell and command output is compressed** between the node and the client,
+  on by default. This covers `connect`, `exec`, the IDE and `:ai`.
+  - **What it needs:** a Hub, node and CLI of 1.73.0 or newer. Any other mix of
+    versions keeps working, uncompressed, and so does the browser client.
+  - **What is left alone:** file transfers and drives, which gzip their own
+    data, and tunnels. Small output, and output that does not shrink, is sent
+    as is.
+  - **Hub cost:** the Hub relays the compressed bytes without unpacking them.
+  - **Turning it off:** `hub start --no-compression`, or `compression: false`
+    in `hub.yaml`. `--compression` overrides the file.
+  - **In code:** `HubConfig.compression`, `HubBroker.compression`,
+    `ClientConfig.compression`, and `RemoteSession.outputCompressed` to see
+    what was agreed. A `HubBroker` mounted on another Hub has it on too.
+
 ## 1.72.0
 
 ### Added

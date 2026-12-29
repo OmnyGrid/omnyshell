@@ -47,14 +47,20 @@ final class DataFrame extends OmnyShellFrame {
   /// The channel id (uint32).
   final int channel;
 
-  /// The raw stream bytes.
+  /// The stream bytes as carried by the frame: raw, or compressed when
+  /// [compressed] is set.
   final Uint8List payload;
+
+  /// Whether [payload] is compressed. Only sent on a channel whose peers agreed
+  /// on it when the session was opened; the Hub relays it untouched.
+  final bool compressed;
 
   /// Creates a data frame, defaulting [version] to the current protocol.
   DataFrame({
     required this.opcode,
     required this.channel,
     required this.payload,
+    this.compressed = false,
     this.version = kProtocolVersion,
   });
 

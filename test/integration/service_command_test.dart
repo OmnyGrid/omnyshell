@@ -86,6 +86,27 @@ void main() {
     expect(r.stdout.toString(), contains('--tunnel-cache-max-total'));
   });
 
+  test('--no-compression is kept only when set', () async {
+    final base = [
+      'service',
+      'install',
+      'hub',
+      '--cert',
+      '/tmp/hub.crt',
+      '--key',
+      '/tmp/hub.key',
+      '--grant-token',
+      'a:t:admin',
+      '--dry-run',
+    ];
+    var r = await _omnyshell(base);
+    expect(r.exitCode, 0, reason: r.stderr.toString());
+    expect(r.stdout.toString(), isNot(contains('compression')));
+    r = await _omnyshell([...base, '--no-compression']);
+    expect(r.exitCode, 0, reason: r.stderr.toString());
+    expect(r.stdout.toString(), contains('--no-compression'));
+  });
+
   group('service install --dry-run', () {
     test(
       'hub renders the role command with absolute paths and grants',
