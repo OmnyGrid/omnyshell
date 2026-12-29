@@ -176,9 +176,11 @@ void main() {
       // zlib. The payload format is omnyhub's: if this fails, an omnyhub update
       // broke compatibility with released OmnyShell versions.
       final wire = Uint8List.fromList([
-        0x01, 0x82, 0, 0, 0, 1, 0, 0, 0, 14, // header: compressed stdout
+        0x01, 0x82, 0, 0, 0, 1, 0, 0, 0, 20, // header: compressed stdout
         0, 0, 0, 23, // uncompressed length
+        0x78, 0x9c, // zlib header
         0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0xc8, 0x40, 0x27, 0x01, // DEFLATE
+        0x68, 0x03, 0x08, 0xb1, // checksum
       ]);
       final channel = Channel(1, (_) {})
         ..acceptCompressedOutput()

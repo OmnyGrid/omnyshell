@@ -90,14 +90,14 @@ refused; tunnels never ask.
 
 A compressed payload is marked by the `0x80` bit of its frame. It holds the
 uncompressed length (big-endian uint32, at most 64 KiB) followed by an
-independent raw DEFLATE stream. The sender may send any payload as is, and does
-so for small ones and for output that does not shrink. Credit
-(`channel.window`) always counts **uncompressed** bytes. A receiver closes the
-channel (`reason: error`) on a payload that is corrupt or does not expand to
-exactly the length it states, so a cut-off one is not taken for shorter output.
-It does the same on compressed output it did not ask for, and on any compressed
-stdin.
-The Hub relays compressed payloads untouched.
+independent zlib stream (RFC 1950), which ends with a checksum. The sender may
+send any payload as is, and does so for small ones and for output that does not
+shrink. Credit (`channel.window`) always counts **uncompressed** bytes. A
+receiver closes the channel (`reason: error`) on a payload that fails its
+checksum or does not expand to exactly the length it states, so a cut-off one is
+not taken for shorter output. It does the same on compressed output it did not
+ask for, and on any compressed stdin. The Hub relays compressed payloads
+untouched, except that it closes a tunnel connection whose exposer sends one.
 
 A future direct-resolution strategy lets a client connect straight to a node
 using a Hub-signed grant, reusing the same codec, channels and session classes.
