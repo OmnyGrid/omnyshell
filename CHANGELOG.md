@@ -21,6 +21,8 @@
 - Requires `omnyhub` ^1.10.0, which supplies the compression
   (`PayloadCompression`, `AdaptiveCompressor`). It also keeps the Hub running
   when a service mounted next to it fails while accepting a connection.
+- Dependencies: `asn1lib` ^1.6.9, `http` ^1.7.0, `uuid` ^4.7.0; dev:
+  `dependency_validator` ^5.1.1, `test` ^1.34.0.
 
 ## 1.72.0
 

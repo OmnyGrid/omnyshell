@@ -15,12 +15,12 @@ executables:
 
 dependencies:
   args: ^2.7.0
-  asn1lib: ^1.6.5
+  asn1lib: ^1.6.9
   command_shield: ^1.4.0
   cryptography: ^2.9.0
   dart_service_manager: ^1.4.0
   ffi: ^2.2.0
-  http: ^1.6.0
+  http: ^1.7.0
   meta: ^1.19.0
   omnydrive: ^1.12.4
   omnyhub: ^1.10.0
@@ -29,16 +29,17 @@ dependencies:
   pointycastle: ^4.0.0
   pub_semver: ^2.2.1
   #portable_pty: ^0.0.5  # waiting crash fix.
+  # 2.2.0 and later require Dart 3.13. Newer SDKs get them with this range too.
   tcp_tunnel: ^2.1.0
-  uuid: ^4.6.0
+  uuid: ^4.7.0
   web_socket_channel: ^3.0.3
   yaml: ^3.1.4
   yaml_edit: ^2.2.4
 
 dev_dependencies:
-  dependency_validator: ^5.1.0
+  dependency_validator: ^5.1.1
   lints: ^6.1.0
-  test: ^1.33.0
+  test: ^1.34.0
 
 # The only "secret" in the tree is a throwaway self-signed certificate/key used
 # by the test harness to exercise real wss connections on localhost.
