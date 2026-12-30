@@ -24,6 +24,11 @@
 - Dependencies: `asn1lib` ^1.6.9, `http` ^1.7.0, `uuid` ^4.7.0; dev:
   `dependency_validator` ^5.1.1, `test` ^1.34.0.
 
+### Fixed
+
+- **A terminal resized while its session starts keeps the new size** on macOS
+  and Linux. The initial size could replace it.
+
 ## 1.72.0
 
 ### Added

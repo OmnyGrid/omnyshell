@@ -145,10 +145,10 @@ class ScriptPtyShellBackend implements ShellBackend {
     }
   }
 
-  /// Builds the `script` argv. The shell is wrapped so the child records its
-  /// controlling-tty path (`tty` → [ttyFile], for live resize) and seeds its own
-  /// window size (real `TIOCSWINSZ`) before `exec`ing the shell, since `script`
-  /// from pipes starts the pty at 0×0.
+  /// Builds the `script` argv. The shell is wrapped so the child seeds its own
+  /// window size (real `TIOCSWINSZ`), since `script` from pipes starts the pty at
+  /// 0×0, and then records its controlling-tty path (`tty` → [ttyFile], for live
+  /// resize) before `exec`ing the shell.
   ///
   /// In `shell` mode the shell is run **non-interactively**, reading its command
   /// stream from the PTY via `/dev/stdin`, and terminal echo is disabled. This
@@ -168,9 +168,11 @@ class ScriptPtyShellBackend implements ShellBackend {
         : [shell, ...shellArgs];
     final command = argv.map(_singleQuote).join(' ');
     final echo = isShell ? '-echo ' : '';
+    // The size comes first: once the tty path is recorded, a resize is applied
+    // at once, and the initial size would then replace it.
     final inner =
-        'tty > ${_singleQuote(ttyFile)} 2>/dev/null; '
-        'stty ${echo}rows ${spec.rows} cols ${spec.cols} 2>/dev/null; exec $command';
+        'stty ${echo}rows ${spec.rows} cols ${spec.cols} 2>/dev/null; '
+        'tty > ${_singleQuote(ttyFile)} 2>/dev/null; exec $command';
 
     if (Platform.isLinux) {
       // util-linux: -q quiet, -e return child's exit code, -c run command.
