@@ -448,6 +448,13 @@ profile_sync: false
   });
 
   group('serverConfigTemplate', () {
+    test('the hub starter shows the default of compression', () {
+      // Commented out, so the line says what applies without it.
+      final starter = serverConfigTemplate(ServerRole.hub);
+      expect(starter, contains('\n# compression: true\n'));
+      expect(hub('auth: {}\n').values, isNot(contains('no-compression')));
+    });
+
     test('the starters parse, with and without values', () {
       for (final role in ServerRole.values) {
         expect(

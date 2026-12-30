@@ -9,7 +9,8 @@ import 'dart:typed_data';
 
 import 'package:omnyhub/omnyhub_compression.dart' show PayloadCompression;
 import 'package:omnyshell/omnyshell_client.dart';
-import 'package:omnyshell/omnyshell_hub.dart' show PortRange;
+import 'package:omnyshell/omnyshell_hub.dart'
+    show HubBroker, HubConfig, PortRange, TokenAuthenticator;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -67,9 +68,15 @@ class _GreedyConnection implements OmnyShellConnection {
   final bool compressSentData;
   final List<DataFrame> received = [];
 
+  /// The reasons of the channels that the Hub closed.
+  final List<String?> closeReasons = [];
+
   @override
   late final Stream<OmnyShellFrame> incoming = _inner.incoming.map((frame) {
     if (frame is DataFrame) received.add(frame);
+    if (frame case ControlFrame(message: final ChannelClose close)) {
+      closeReasons.add(close.reason);
+    }
     return frame;
   });
 
@@ -123,6 +130,31 @@ void main() {
 
   test('the sample output is larger than the send window', () {
     expect(output.length, greaterThan(2 * Channel.defaultWindow));
+  });
+
+  test('compression is on unless it is turned off', () {
+    final authenticator = TokenAuthenticator(const {});
+    expect(
+      HubConfig(
+        authenticator: authenticator,
+        securityContext: hubSecurityContext(),
+      ).compression,
+      isTrue,
+    );
+    expect(
+      HubBroker(
+        authenticator: authenticator,
+        authorizer: RoleBasedAuthorizer(),
+      ).compression,
+      isTrue,
+    );
+    expect(
+      ClientConfig(
+        hubUri: Uri.parse('wss://hub.invalid'),
+        credentials: TokenCredentialProvider(principal: 'p', token: 't'),
+      ).compression,
+      isTrue,
+    );
   });
 
   /// Runs a command whose output is [output] and checks that it arrives whole.
@@ -239,8 +271,10 @@ void main() {
     addTearDown(target.close);
     target.listen((socket) => socket.write('secret ' * 100));
     // With a local tunnel the client is the one that sends the target's data.
+    late _GreedyConnection connection;
     final client = await cluster.connectClient(
-      wrap: (inner) => _GreedyConnection(inner, compressSentData: true),
+      wrap: (inner) =>
+          connection = _GreedyConnection(inner, compressSentData: true),
     );
     final tunnel = await client.openTunnel(
       targetPort: target.port,
@@ -249,6 +283,12 @@ void main() {
     final consumer = await Socket.connect('127.0.0.1', tunnel.publicPort);
     addTearDown(consumer.destroy);
     expect(await consumer.expand((b) => b).toList().timeout(_timeout), isEmpty);
+    // The sender is told why, so that it does not keep its end open.
+    await Future.doWhile(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      return connection.closeReasons.isEmpty;
+    }).timeout(_timeout);
+    expect(connection.closeReasons, ['protocol_error']);
   });
 
   test('a transfer is refused compression and still works', () async {

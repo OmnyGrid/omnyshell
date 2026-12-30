@@ -171,6 +171,79 @@ void main() {
       expect(await received, parts.expand((b) => b).toList());
     });
 
+    test('delivers each frame to its own stream', () async {
+      final channel = Channel(1, (_) {})..acceptCompressedOutput();
+      // A different text each, so that a mix-up cannot go unnoticed.
+      for (final (opcode, text, compressed) in [
+        (DataOpcode.stdin, 'typed', false),
+        (DataOpcode.stdout, 'output', true),
+        (DataOpcode.stderr, 'error', true),
+      ]) {
+        final bytes = utf8.encode(text);
+        channel.deliverData(
+          DataFrame(
+            opcode: opcode,
+            channel: 1,
+            payload: compressed ? PayloadCompression.compress(bytes) : bytes,
+            compressed: compressed,
+          ),
+        );
+      }
+      final received = Future.wait([
+        for (final stream in [channel.stdin, channel.stdout, channel.stderr])
+          stream.cast<List<int>>().transform(utf8.decoder).join(),
+      ]);
+      await channel.close();
+      expect(await received, ['typed', 'output', 'error']);
+    });
+
+    test('accepts a full frame, but none that expands beyond one', () async {
+      for (final (size, accepted) in [(limit, true), (limit + 1, false)]) {
+        final sent = <OmnyShellFrame>[];
+        final channel = Channel(1, sent.add)
+          ..acceptCompressedOutput()
+          ..deliverData(
+            DataFrame(
+              opcode: DataOpcode.stdout,
+              channel: 1,
+              payload: PayloadCompression.compress(_text(size)),
+              compressed: true,
+            ),
+          );
+        final received = channel.stdout.expand((b) => b).length;
+        await channel.close();
+        expect(await received, accepted ? size : 0);
+        expect(
+          sent.whereType<ControlFrame>().map((frame) => frame.message),
+          accepted ? isEmpty : [isA<ChannelClose>()],
+        );
+      }
+    });
+
+    test('sends what does not shrink as it is', () {
+      final sent = <DataFrame>[];
+      final noise = _noise(4096);
+      Channel(1, (f) => sent.add(f as DataFrame))
+        ..enableOutputCompression()
+        ..sendStdout(noise);
+      expect(sent.single.compressed, isFalse);
+      expect(sent.single.payload, noise);
+    });
+
+    test('a session knows whether its output is compressed', () async {
+      for (final agreed in [null, 'deflate']) {
+        final channel = Channel(1, (_) {});
+        final session = RemoteSession(channel, SessionMode.exec);
+        expect(session.outputCompressed, isFalse, reason: 'not open yet');
+        channel.deliverControl(
+          SessionOpened(channel: 1, sessionId: 's', compression: agreed),
+        );
+        await session.opened;
+        expect(session.outputCompressed, agreed != null, reason: '$agreed');
+        await channel.close();
+      }
+    });
+
     test('reads a frame as released versions send it', () async {
       // A whole stdout frame for channel 1, its payload made with Python's
       // zlib. The payload format is omnyhub's: if this fails, an omnyhub update
