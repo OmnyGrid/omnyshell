@@ -650,6 +650,11 @@ final class SessionOpen extends ControlMessage {
   /// the node (see [ShellRequest.shellFamily]); `null` uses the node default.
   final ShellFamily? shellFamily;
 
+  /// The compression the client can receive the session's output in
+  /// (`deflate`), or `null` for none. Only a request: the Hub or the node may
+  /// ignore it, and [SessionOpened.compression] tells the outcome.
+  final String? compression;
+
   /// Creates a session-open.
   const SessionOpen({
     required this.channel,
@@ -662,6 +667,7 @@ final class SessionOpen extends ControlMessage {
     this.pty,
     this.resumeSessionId,
     this.shellFamily,
+    this.compression,
   });
 
   @override
@@ -681,6 +687,7 @@ final class SessionOpen extends ControlMessage {
     if (pty != null) 'pty': pty!.toJson(),
     if (resumeSessionId != null) 'resumeSessionId': resumeSessionId,
     if (shellFamily != null) 'shellFamily': shellFamily!.wireName,
+    if (compression != null) 'compression': compression,
   };
 
   /// Decodes a [SessionOpen].
@@ -698,6 +705,7 @@ final class SessionOpen extends ControlMessage {
       pty: pty == null ? null : PtySpec.fromJson(Json.asObject(pty)),
       resumeSessionId: Json.optString(d, 'resumeSessionId'),
       shellFamily: family == null ? null : ShellFamily.fromWire(family),
+      compression: Json.optString(d, 'compression'),
     );
   }
 }
@@ -726,6 +734,10 @@ final class SessionOpened extends ControlMessage {
   /// to `posix` for backward compatibility with hubs/nodes that omit it.
   final String shell;
 
+  /// The compression the node may use for the session's output, or `null` when
+  /// it is sent as is (also with a Hub or node older than 1.73.0).
+  final String? compression;
+
   /// Creates a session-opened.
   const SessionOpened({
     required this.channel,
@@ -733,6 +745,7 @@ final class SessionOpened extends ControlMessage {
     this.pty = false,
     this.altScreen = false,
     this.shell = 'posix',
+    this.compression,
   });
 
   @override
@@ -747,6 +760,7 @@ final class SessionOpened extends ControlMessage {
     'pty': pty,
     if (altScreen) 'altScreen': true,
     if (shell != 'posix') 'shell': shell,
+    if (compression != null) 'compression': compression,
   };
 
   /// Decodes a [SessionOpened].
@@ -757,6 +771,7 @@ final class SessionOpened extends ControlMessage {
         pty: Json.optBool(d, 'pty'),
         altScreen: Json.optBool(d, 'altScreen'),
         shell: Json.optString(d, 'shell') ?? 'posix',
+        compression: Json.optString(d, 'compression'),
       );
 }
 
@@ -840,6 +855,10 @@ final class NodeSessionOpen extends ControlMessage {
   /// the node (see [ShellRequest.shellFamily]); `null` uses the node default.
   final ShellFamily? shellFamily;
 
+  /// The compression to send the session's output in, when the client asked for
+  /// it ([SessionOpen.compression]) and the Hub allows it; else `null`.
+  final String? compression;
+
   /// Creates a node-session-open.
   const NodeSessionOpen({
     required this.channel,
@@ -853,6 +872,7 @@ final class NodeSessionOpen extends ControlMessage {
     this.pty,
     this.resumeSessionId,
     this.shellFamily,
+    this.compression,
   });
 
   @override
@@ -873,6 +893,7 @@ final class NodeSessionOpen extends ControlMessage {
     if (pty != null) 'pty': pty!.toJson(),
     if (resumeSessionId != null) 'resumeSessionId': resumeSessionId,
     if (shellFamily != null) 'shellFamily': shellFamily!.wireName,
+    if (compression != null) 'compression': compression,
   };
 
   /// Decodes a [NodeSessionOpen].
@@ -891,6 +912,7 @@ final class NodeSessionOpen extends ControlMessage {
       pty: pty == null ? null : PtySpec.fromJson(Json.asObject(pty)),
       resumeSessionId: Json.optString(d, 'resumeSessionId'),
       shellFamily: family == null ? null : ShellFamily.fromWire(family),
+      compression: Json.optString(d, 'compression'),
     );
   }
 }
@@ -918,6 +940,10 @@ final class NodeSessionOpened extends ControlMessage {
   /// `posix` for older nodes that omit it.
   final String shell;
 
+  /// The compression this node may use for the session's output, or `null` when
+  /// it sends it as is. Relayed as [SessionOpened.compression].
+  final String? compression;
+
   /// Creates a node-session-opened.
   const NodeSessionOpened({
     required this.channel,
@@ -925,6 +951,7 @@ final class NodeSessionOpened extends ControlMessage {
     this.pid,
     this.altScreen = false,
     this.shell = 'posix',
+    this.compression,
   });
 
   @override
@@ -939,6 +966,7 @@ final class NodeSessionOpened extends ControlMessage {
     if (pid != null) 'pid': pid,
     if (altScreen) 'altScreen': true,
     if (shell != 'posix') 'shell': shell,
+    if (compression != null) 'compression': compression,
   };
 
   /// Decodes a [NodeSessionOpened].
@@ -949,6 +977,7 @@ final class NodeSessionOpened extends ControlMessage {
         pid: Json.optInt(d, 'pid'),
         altScreen: Json.optBool(d, 'altScreen'),
         shell: Json.optString(d, 'shell') ?? 'posix',
+        compression: Json.optString(d, 'compression'),
       );
 }
 

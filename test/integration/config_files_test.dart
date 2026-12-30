@@ -11,8 +11,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:omnyshell/omnyshell_client.dart';
+import 'package:omnyshell/omnyshell_node.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+import '../support/fake_shell_backend.dart';
 
 void main() {
   late Directory home;
@@ -304,6 +308,29 @@ auth: {principal: svc, token: inline-n0de-s3cret}
       expect(r.stdout, contains('token: "••••"'));
       expect('${r.stdout}${r.stderr}', isNot(contains('s3cret')));
       expect(Directory(omnyHome).existsSync(), isFalse);
+    });
+
+    test('a service given both --no-compression and --compression', () async {
+      Future<Object?> generated(List<String> flags) async {
+        final r = await omnyshell([
+          'config',
+          'generate',
+          'hub',
+          '--dry-run',
+          '--from-service-args',
+          hubServiceArgs(['--grant-token', 'alice:s3cret:admin', ...flags]),
+        ]);
+        expect(r.exitCode, 0, reason: '${r.stderr}');
+        return r.stdout;
+      }
+
+      const off = 'compression: false';
+      expect(await generated(['--no-compression']), contains(off));
+      // It runs compressed, so the file must not turn compression off.
+      expect(
+        await generated(['--no-compression', '--compression']),
+        isNot(contains(off)),
+      );
     });
 
     test('replaces nothing unless forced', () async {
@@ -658,11 +685,12 @@ auth:
 
   group('hub start and node start from config files', () {
     /// Starts `omnyshell <args>` and waits for a stdout line matching
-    /// [ready]; the process is killed at tear-down.
+    /// [ready]; the process is killed at tear-down. [onLine] gets every line.
     Future<(Process, RegExpMatch)> start(
       List<String> args,
-      RegExp ready,
-    ) async {
+      RegExp ready, {
+      void Function(String line)? onLine,
+    }) async {
       final process = await Process.start(Platform.resolvedExecutable, [
         'run',
         'bin/omnyshell.dart',
@@ -676,6 +704,7 @@ auth:
           .transform(const LineSplitter())
           .listen((line) {
             output.writeln(line);
+            onLine?.call(line);
             final match = ready.firstMatch(line);
             if (match != null && !found.isCompleted) found.complete(match);
           });
@@ -743,6 +772,73 @@ profile_sync: false
         'from-flag',
       ], RegExp(r'Node "([^"]+)" registered'));
       expect(overridden.group(1), 'from-flag');
+    }, timeout: const Timeout(Duration(minutes: 4)));
+
+    test('the hub applies compression from its file and flags', () async {
+      writeConfig('hub.yaml', '''
+host: 127.0.0.1
+port: 0
+tls:
+  cert: ${cert('localhost.crt')}
+  key: ${cert('localhost.key')}
+auth:
+  tokens:
+    - {principal: node, roles: [node], token: n}
+    - {principal: alice, roles: [admin], token: a}
+compression: false
+''');
+
+      /// Starts the hub with [flags]; returns what it says about compression
+      /// and whether a session really gets it.
+      Future<(String?, bool)> compressionWith(List<String> flags) async {
+        final said = Completer<String?>();
+        final (process, listening) = await start(
+          ['hub', 'start', ...flags],
+          RegExp(r'listening on (wss://127\.0\.0\.1:\d+)'),
+          onLine: (line) {
+            final match = RegExp(r'Output compression: (\w+)').firstMatch(line);
+            if (match != null && !said.isCompleted) {
+              said.complete(match.group(1));
+            }
+          },
+        );
+        final hubUri = Uri.parse(listening.group(1)!);
+        final node = NodeRuntime(
+          NodeConfig(
+            hubUri: hubUri,
+            nodeId: NodeId('n1'),
+            credentials: TokenCredentialProvider(principal: 'node', token: 'n'),
+            backend: FakeShellBackend(),
+            onBadCertificate: (_, _, _) => true,
+          ),
+        );
+        await node.connect();
+        final client = ClientRuntime(
+          ClientConfig(
+            hubUri: hubUri,
+            credentials: TokenCredentialProvider(
+              principal: 'alice',
+              token: 'a',
+            ),
+            connectionFactory: ioConnectionFactory(
+              onBadCertificate: (_, _, _) => true,
+            ),
+          ),
+        );
+        await client.connect();
+        final session = await client.openSession(nodeId: 'n1', command: 'x');
+        final compressed = session.outputCompressed;
+        await client.close();
+        await node.shutdown();
+        process.kill();
+        return (
+          await said.future.timeout(const Duration(seconds: 10)),
+          compressed,
+        );
+      }
+
+      expect(await compressionWith([]), ('disabled', false));
+      expect(await compressionWith(['--compression']), ('enabled', true));
     }, timeout: const Timeout(Duration(minutes: 4)));
 
     test('hub start names the bad key of its file', () async {

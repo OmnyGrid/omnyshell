@@ -104,6 +104,14 @@ class HubConfig {
   /// disables tunnel caching. The cache is in memory only.
   final int tunnelCacheMaxTotal;
 
+  /// Whether shell and command output may be compressed between node and client
+  /// (default `true`). It is when both are 1.73.0 or newer and the client is
+  /// not a browser; every other session runs uncompressed. File transfers and
+  /// drives gzip their own data, and tunnels carry theirs as is.
+  ///
+  /// The Hub only relays the compressed bytes, so this costs it no CPU.
+  final bool compression;
+
   /// The clock (overridable in tests).
   final Clock clock;
 
@@ -138,6 +146,7 @@ class HubConfig {
     this.tunnelTlsReloadInterval = const Duration(hours: 12),
     this.tunnelCacheMaxPerTunnel = HubBroker.defaultTunnelCacheMaxPerTunnel,
     this.tunnelCacheMaxTotal = HubBroker.defaultTunnelCacheMaxTotal,
+    this.compression = true,
     this.clock = const SystemClock(),
     this.logger,
     this.aiConfig,
@@ -185,6 +194,7 @@ class OmnyShellHub {
         tunnelSecurityContext: config.tunnelSecurityContext,
         tunnelCacheMaxPerTunnel: config.tunnelCacheMaxPerTunnel,
         tunnelCacheMaxTotal: config.tunnelCacheMaxTotal,
+        compression: config.compression,
       );
 
   /// The node registry.

@@ -23,6 +23,7 @@ import '../../infrastructure/backend/process_inspector.dart';
 import '../../infrastructure/identity/uid_store.dart';
 import '../../infrastructure/transport/frame_connection.dart';
 import '../../protocol/channel.dart';
+import '../../protocol/channel_compression.dart';
 import '../../protocol/channel_multiplexer.dart';
 import '../../protocol/control_message.dart';
 import '../../protocol/omnyshell_connection.dart';
@@ -510,6 +511,7 @@ class NodeRuntime {
             sessionId: open.sessionId,
             pid: shell.pid,
             shell: shell.shellFamily.wireName,
+            compression: _agreeOnCompression(open, channel),
           ),
         ),
       );
@@ -527,6 +529,17 @@ class NodeRuntime {
       );
       await mux.closeChannel(open.channel);
     }
+  }
+
+  /// Settles the compression of a session's output, enabling it on [channel],
+  /// and returns what to answer the client with.
+  ///
+  /// Called while building the `NodeSessionOpened` of a new or resumed session,
+  /// so it is in place before any output (a resume's replay included).
+  String? _agreeOnCompression(NodeSessionOpen open, Channel channel) {
+    final agreed = negotiateOutputCompression(open.compression, open.mode);
+    if (agreed != null) channel.enableOutputCompression();
+    return agreed;
   }
 
   /// Handles a Hub request to bridge a forwarded public TCP connection: adopt
@@ -838,6 +851,7 @@ class NodeRuntime {
           pid: entry.shell.pid,
           altScreen: altScreen,
           shell: entry.shell.shellFamily.wireName,
+          compression: _agreeOnCompression(open, channel),
         ),
       ),
     );

@@ -445,6 +445,21 @@ void _addHubOptions(ArgParser parser, {bool includeKey = true}) {
           'recently used entries across all tunnels are evicted. Caches are '
           'in memory only (lost on restart). 0 disables tunnel caching.',
     )
+    ..addFlag(
+      'no-compression',
+      negatable: false,
+      help:
+          'Do not let nodes compress shell and command output sent to '
+          'clients. By default they do when both are 1.73.0 or newer. '
+          'Transfers, drives and tunnels are never compressed by this.',
+    )
+    ..addFlag(
+      'compression',
+      negatable: false,
+      help:
+          'Allow compressed output even when the config file sets '
+          'compression: false.',
+    )
     ..addOption(
       'ai-config',
       help:
@@ -630,6 +645,9 @@ List<String> _serviceStartArgs(String role, _Options args) {
       if (args[flag] case final String size when size != defaultSize) {
         _emitOption(out, flag, size);
       }
+    }
+    for (final flag in const ['no-compression', 'compression']) {
+      if (args[flag] == true) out.add('--$flag');
     }
     _emitPathOption(out, 'ai-config', args['ai-config']);
   } else {
@@ -2278,6 +2296,10 @@ class HubStartCommand extends Command<void> {
 
     final cachePerTunnel = cacheLimit('tunnel-cache-max-per-tunnel');
     final cacheTotal = cacheLimit('tunnel-cache-max-total');
+    // --compression overrides a file's `compression: false`.
+    final compression =
+        (args['compression'] as bool? ?? false) ||
+        !(args['no-compression'] as bool);
 
     final hub = OmnyShellHub(
       HubConfig(
@@ -2294,6 +2316,7 @@ class HubStartCommand extends Command<void> {
         tunnelTlsDirectory: tunnelTlsDir,
         tunnelCacheMaxPerTunnel: cachePerTunnel,
         tunnelCacheMaxTotal: cacheTotal,
+        compression: compression,
         aiConfig: aiConfig,
         logger: stderr.writeln,
       ),
@@ -2303,6 +2326,11 @@ class HubStartCommand extends Command<void> {
     if (hub.uid != null) stdout.writeln('Hub UID: ${hub.uid}');
     stdout.writeln(
       'OmnyShell Hub listening on wss://${args['host']}:${hub.port}',
+    );
+    stdout.writeln(
+      compression
+          ? 'Output compression: enabled (shell and command sessions)'
+          : 'Output compression: disabled',
     );
     stdout.writeln(
       tunnelRange == null
@@ -3400,7 +3428,8 @@ class ConfigShowCommand extends _ConfigRoleCommand {
       final String shown;
       if (key.flag == 'token' && value != null) {
         shown = '•••• (${file.secretSources['token']})';
-      } else if (key.flag == 'no-profile-sync' && value is bool) {
+      } else if (key.flag.startsWith('no-') && value is bool) {
+        // A `no-…` flag holds the opposite of its YAML key.
         shown = '${!value}';
       } else if (value is List) {
         shown = value.join(', ');
@@ -3700,11 +3729,16 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
           '--apply switches the installed service: give no start flags',
         );
       }
-      if (given.contains('profile-sync')) {
-        throw _CliError(
-          '--profile-sync is the default (profile_sync: true); it is not '
-          'written to the file',
-        );
+      for (final (flag, yamlKey) in const [
+        ('profile-sync', 'profile_sync'),
+        ('compression', 'compression'),
+      ]) {
+        if (given.contains(flag)) {
+          throw _CliError(
+            '--$flag is the default ($yamlKey: true); it is not '
+            'written to the file',
+          );
+        }
       }
       final roleFlags = {for (final key in serverConfigKeys(role)) key.flag};
       for (final option in given) {
@@ -3755,6 +3789,11 @@ class ConfigGenerateCommand extends _ConfigRoleCommand {
     for (final key in serverConfigKeys(role)) {
       final flag = key.flag;
       if (flag == 'grant-token' || flag == 'token') continue;
+      // Given both `--no-x` and `--x`, the start command goes by `--x`.
+      if (flag == 'no-compression' && source['compression'] == true ||
+          flag == 'no-profile-sync' && source['profile-sync'] == true) {
+        continue;
+      }
       final value = source[flag];
       if (value is String && value.isNotEmpty) {
         values[flag] = _pathFlags.contains(flag)

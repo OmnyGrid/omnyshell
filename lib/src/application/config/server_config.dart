@@ -196,6 +196,7 @@ List<ServerConfigKey> serverConfigKeys(ServerRole role) => switch (role) {
       'tunnel-cache-max-total',
       defaultText: '128MiB',
     ),
+    ServerConfigKey('compression', 'no-compression', defaultText: 'true'),
     ServerConfigKey('ai_config', 'ai-config'),
   ],
   ServerRole.node => const [
@@ -484,7 +485,15 @@ class _Parser {
   }
 
   void parseHub(YamlNode document) {
-    const top = {'host', 'port', 'tls', 'auth', 'tunnels', 'ai_config'};
+    const top = {
+      'host',
+      'port',
+      'tls',
+      'auth',
+      'tunnels',
+      'compression',
+      'ai_config',
+    };
     final root = map(document, '', top);
     set('host', string(root, 'host', ''));
     if (root['port'] != null) {
@@ -574,6 +583,8 @@ class _Parser {
       }
       set(flag, size);
     }
+    final compression = boolean(root, 'compression', '');
+    if (compression != null) set('no-compression', !compression);
     set('ai-config', pathValue(root, 'ai_config', ''));
   }
 
@@ -757,6 +768,7 @@ String renderServerConfig(
         scalars(tunnelFlags, indent: 2);
         scalars(cacheFlags, section: 'cache', indent: 2);
       }
+      if (values['no-compression'] == true) out.writeln('compression: false');
       scalars([('ai_config', 'ai-config')]);
     case ServerRole.node:
       scalars([('hub', 'hub'), ('id', 'id'), ('name', 'name')]);
@@ -901,6 +913,9 @@ auth:
 #   cache:
 #     max_per_tunnel: 32MiB
 #     max_total: 128MiB
+
+# Whether nodes may compress shell and command output sent to clients.
+# compression: true
 
 # The AI provider config the Hub proxies for web clients.
 # ai_config: ~/.omnyshell/ai.yaml

@@ -23,7 +23,7 @@ by `web_socket_channel` (text → `String`, binary → `List<int>`):
   | offset | size | field        |
   | ------ | ---- | ------------ |
   | 0      | 1    | version (`0x01`) |
-  | 1      | 1    | opcode (`0x01` stdin, `0x02` stdout, `0x03` stderr) |
+  | 1      | 1    | opcode (`0x01` stdin, `0x02` stdout, `0x03` stderr); the high bit (`0x80`) marks a compressed payload |
   | 2      | 4    | channel id (uint32) |
   | 6      | 4    | payload length (uint32) |
   | 10     | N    | payload bytes |
@@ -71,6 +71,33 @@ The default, NAT-friendly strategy:
    the Hub forwards `session.opened` to the client.
 4. Data and channel control are relayed by **rewriting the channel id** between
    the two ends — the Hub never parses stream payloads.
+
+### Output compression
+
+From 1.73.0 the node can compress a session's stdout and stderr. It is agreed on
+per session, with an optional `compression` field:
+
+1. The client asks with `"compression": "deflate"` in `session.open`.
+2. The Hub copies it to `node.session.open` only when its own setting allows it
+   and the session is a `shell` or `exec`; otherwise it drops the field.
+3. The node applies the same rule and confirms with the field in
+   `node.session.opened`, which the Hub forwards in `session.opened`.
+
+No field in the answer means the output is sent as is. Older peers ignore the
+field or never send it, and an unknown algorithm name counts as none, so any mix
+of versions works. Transfers and drives gzip their own data and are always
+refused; tunnels never ask.
+
+A compressed payload is marked by the `0x80` bit of its frame. It holds the
+uncompressed length (big-endian uint32, at most 64 KiB) followed by an
+independent zlib stream (RFC 1950), which ends with a checksum. The sender may
+send any payload as is, and does so for small ones and for output that does not
+shrink. Credit (`channel.window`) always counts **uncompressed** bytes. A
+receiver closes the channel (`reason: error`) on a payload that fails its
+checksum or does not expand to exactly the length it states, so a cut-off one is
+not taken for shorter output. It does the same on compressed output it did not
+ask for, and on any compressed stdin. The Hub relays compressed payloads
+untouched, except that it closes a tunnel connection whose exposer sends one.
 
 A future direct-resolution strategy lets a client connect straight to a node
 using a Hub-signed grant, reusing the same codec, channels and session classes.

@@ -87,12 +87,15 @@ void main() {
 
     // The child waits for a line on stdin before printing its size, so the
     // test decides when it reads the geometry: no sleeps to race against.
-    Future<ScriptPtyShellSession> startWaitingForSize() async {
+    Future<ScriptPtyShellSession> startWaitingForSize({
+      Map<String, String> env = const {},
+    }) async {
       final session = await backend.start(
-        const ShellRequest(
+        ShellRequest(
           mode: SessionMode.exec,
           command: 'read _; stty size',
-          pty: PtySpec(term: 'xterm-256color', cols: 100, rows: 30),
+          pty: const PtySpec(term: 'xterm-256color', cols: 100, rows: 30),
+          env: env,
         ),
       );
       return session as ScriptPtyShellSession;
@@ -140,6 +143,35 @@ void main() {
       final text = await out;
       expect(text, contains('51 142')); // the latest pending size
       expect(text, isNot(contains('20 90')));
+      expect(await session.exitCode, 0);
+    });
+
+    test('the initial size never replaces a resize, however late', () async {
+      // An `stty` that takes its time to set a size, as on a busy machine. Only
+      // the child finds it: the node resizes with the real one.
+      final slow = Directory.systemTemp.createTempSync('omnyshell-slow-stty-');
+      addTearDown(() => slow.deleteSync(recursive: true));
+      final realPath = Platform.environment['PATH']!;
+      final stty = File('${slow.path}/stty')
+        ..writeAsStringSync(
+          '#!/bin/sh\n'
+          'PATH=${"'$realPath'"}\n'
+          'case "\$*" in *rows*) sleep 0.5;; esac\n'
+          'exec stty "\$@"\n',
+        );
+      Process.runSync('chmod', ['+x', stty.path]);
+
+      final session = await startWaitingForSize(
+        env: {'PATH': '${slow.path}:$realPath'},
+      );
+      final out = collect(session.stdout);
+      final started = Stopwatch()..start();
+      await waitUntil(() => session.canResizeNow, 'the PTS path');
+      session.resize(cols: 142, rows: 51);
+      // Until the slow `stty` is done in any case, whatever the order.
+      await Future<void>.delayed(const Duration(seconds: 1) - started.elapsed);
+      session.writeStdin(utf8.encode('\n'));
+      expect(await out, contains('51 142'));
       expect(await session.exitCode, 0);
     });
 

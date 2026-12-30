@@ -28,6 +28,7 @@ class RemoteSession implements ShellSessionPort {
   DetachOutcome? _detachOutcome;
   bool _resumedInAltScreen = false;
   ShellFamily _shellFamily = ShellFamily.posix;
+  bool _outputCompressed = false;
 
   /// Creates a remote-session handle over the given channel.
   RemoteSession(this._channel, this.mode) {
@@ -58,6 +59,11 @@ class RemoteSession implements ShellSessionPort {
   /// prime a prompt (the replayed output repaints the program; its already-
   /// queued completion marker restores the prompt when it exits).
   bool get resumedInAltScreen => _resumedInAltScreen;
+
+  /// Whether the node may send this session's output compressed (available once
+  /// [opened] completes). Informational: [stdout] and [stderr] are always
+  /// decompressed.
+  bool get outputCompressed => _outputCompressed;
 
   /// Completes once the node confirms the session is open, or completes with a
   /// [SessionRejectedException] if it was refused.
@@ -134,6 +140,7 @@ class RemoteSession implements ShellSessionPort {
         _id = SessionId(opened.sessionId);
         _resumedInAltScreen = opened.altScreen;
         _shellFamily = ShellFamily.fromWire(opened.shell);
+        _outputCompressed = opened.compression != null;
         if (!_opened.isCompleted) _opened.complete();
       case final SessionRejected rejected:
         if (!_opened.isCompleted) {

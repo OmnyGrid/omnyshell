@@ -180,6 +180,7 @@ tunnels:
   cache:
     max_per_tunnel: 16MiB
     max_total: 0
+compression: false
 ai_config: ai.yaml
 ''',
         env: {'BOB_TOKEN': ' bob-secret '},
@@ -197,6 +198,7 @@ ai_config: ai.yaml
         'tunnel-tls-dir': p.join(conf, 'tls'),
         'tunnel-cache-max-per-tunnel': '16MiB',
         'tunnel-cache-max-total': '0',
+        'no-compression': true,
         'ai-config': p.join(conf, 'ai.yaml'),
       });
       expect(
@@ -422,6 +424,20 @@ profile_sync: false
     });
   });
 
+  test('hub compression: true leaves it on; a non-bool is rejected', () {
+    expect(hub('compression: true\n').values['no-compression'], false);
+    expect(
+      () => hub('compression: gzip\n'),
+      throwsA(
+        isA<ServerConfigException>().having(
+          (e) => '$e',
+          'message',
+          contains('compression'),
+        ),
+      ),
+    );
+  });
+
   group('serverConfigKeys', () {
     test('cover every flag a file can set', () {
       final hubFlags = serverConfigKeys(ServerRole.hub).map((k) => k.flag);
@@ -432,6 +448,13 @@ profile_sync: false
   });
 
   group('serverConfigTemplate', () {
+    test('the hub starter shows the default of compression', () {
+      // Commented out, so the line says what applies without it.
+      final starter = serverConfigTemplate(ServerRole.hub);
+      expect(starter, contains('\n# compression: true\n'));
+      expect(hub('auth: {}\n').values, isNot(contains('no-compression')));
+    });
+
     test('the starters parse, with and without values', () {
       for (final role in ServerRole.values) {
         expect(
@@ -520,6 +543,7 @@ profile_sync: false
         'tunnel-tls-dir': '/etc/tunnels',
         'tunnel-cache-max-per-tunnel': '16MiB',
         'tunnel-cache-max-total': '0',
+        'no-compression': true,
         'ai-config': '/etc/omny/ai.yaml',
       };
       final text = renderServerConfig(
@@ -581,8 +605,10 @@ profile_sync: false
         'port': '8443',
         'tunnel-cache-max-total': '128MiB',
         'tls-dir': '/tls',
+        'no-compression': false,
         'ai-config': '',
       });
+      expect(text, isNot(contains('compression')));
       expect(text, isNot(contains('host')));
       expect(text, isNot(contains('port')));
       expect(text, isNot(contains('tunnels')));

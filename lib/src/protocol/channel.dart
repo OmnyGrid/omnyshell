@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
+
+// Browser-safe, unlike the rest of omnyhub: the web client uses this file too.
+import 'package:omnyhub/omnyhub_compression.dart';
 
 import 'control_message.dart';
 import 'data_opcode.dart';
@@ -18,6 +22,10 @@ import 'omnyshell_frame.dart';
 /// have at most [_credit] unacknowledged bytes outstanding, replenished by the
 /// peer's `channel.window` messages. Writes beyond the window are queued and
 /// flushed as credit arrives.
+///
+/// Output may be compressed (see [enableOutputCompression]). Everything
+/// observable here — credit, [queuedBytes], flush progress and the streams —
+/// counts uncompressed bytes, so consumers need not know.
 class Channel {
   /// The channel id (unique within its connection).
   final int id;
@@ -41,6 +49,16 @@ class Channel {
   final List<_PendingWrite> _outbox = [];
   int _credit = defaultWindow;
   bool _closed = false;
+
+  /// Compresses outbound stdout/stderr; `null` until compression is agreed on.
+  AdaptiveCompressor? _outputCompressor;
+
+  /// Whether inbound stdout/stderr may be compressed.
+  bool _acceptsCompressedOutput = false;
+
+  /// Set once an inbound payload could not be decompressed: what follows it is
+  /// dropped, since the stream already has a hole.
+  bool _inboundFailed = false;
 
   /// Completers awaiting the outbox to fully flush (see [outboxDrained]).
   final List<Completer<void>> _drainWaiters = [];
@@ -76,6 +94,17 @@ class Channel {
 
   /// Writes [data] to standard error (node → client).
   void sendStderr(List<int> data) => _sendData(DataOpcode.stderr, data);
+
+  /// Compresses [sendStdout]/[sendStderr] data from here on, where it pays off.
+  /// Call it only when the peer agreed to receive compressed payloads.
+  void enableOutputCompression() => _outputCompressor ??= AdaptiveCompressor();
+
+  /// Lets the peer send compressed stdout/stderr. Call it before asking the
+  /// peer for compression: its output may arrive right behind its answer.
+  ///
+  /// Without this a compressed payload ends the session, so a peer cannot use
+  /// compression to make this side expand data it never asked for.
+  void acceptCompressedOutput() => _acceptsCompressedOutput = true;
 
   /// Sends a channel-scoped control [message].
   void sendControl(ControlMessage message) {
@@ -114,8 +143,21 @@ class Channel {
   void _flush() {
     while (_outbox.isNotEmpty && _credit >= _outbox.first.bytes.length) {
       final write = _outbox.removeAt(0);
+      // Charged uncompressed: the peer grants credit for the bytes it consumes,
+      // which are the decompressed ones. Charging the smaller size would make
+      // the window grow with every frame until it no longer limited anything.
       _credit -= write.bytes.length;
-      _send(DataFrame(opcode: write.opcode, channel: id, payload: write.bytes));
+      final compressed = write.opcode == DataOpcode.stdin
+          ? null
+          : _outputCompressor?.compress(write.bytes);
+      _send(
+        DataFrame(
+          opcode: write.opcode,
+          channel: id,
+          compressed: compressed != null,
+          payload: compressed ?? write.bytes,
+        ),
+      );
       write.progress?.advance(write.bytes.length);
     }
     if (_outbox.isEmpty) _completeDrainWaiters();
@@ -155,15 +197,47 @@ class Channel {
 
   /// Delivers an inbound data [frame] to the matching stream.
   void deliverData(DataFrame frame) {
-    if (_closed) return;
+    if (_closed || _inboundFailed) return;
+    if (frame.compressed &&
+        (!_acceptsCompressedOutput || frame.opcode == DataOpcode.stdin)) {
+      _failInbound('Unexpected compressed payload');
+      return;
+    }
+    final Uint8List data;
+    try {
+      data = frame.compressed
+          ? PayloadCompression.decompress(
+              frame.payload,
+              maxLength: FrameCodec.maxDataPayload,
+            )
+          : frame.payload;
+    } on ProtocolException catch (e) {
+      // omnyhub's exception, not OmnyShell's own of the same name.
+      _failInbound(e.message);
+      return;
+    }
     switch (frame.opcode) {
       case DataOpcode.stdin:
-        _add(_stdin, frame.payload);
+        _add(_stdin, data);
       case DataOpcode.stdout:
-        _add(_stdout, frame.payload);
+        _add(_stdout, data);
       case DataOpcode.stderr:
-        _add(_stderr, frame.payload);
+        _add(_stderr, data);
     }
+  }
+
+  /// Ends the session over a payload that cannot be read, for [deliverData].
+  ///
+  /// Skipping the payload would silently lose output. A stream error would be
+  /// no better: consumers treat those as the end of the output. So the reason
+  /// goes to stderr and both ends see the channel close, which the session
+  /// reports as exit code -1.
+  void _failInbound(String reason) {
+    _inboundFailed = true;
+    _add(_stderr, utf8.encode('omnyshell: session closed: $reason\n'));
+    final close = ChannelClose(channel: id, reason: 'error', message: reason);
+    sendControl(close);
+    deliverControl(close);
   }
 
   /// Delivers an inbound channel-scoped control [message].

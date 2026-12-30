@@ -72,6 +72,7 @@ class TestCluster {
     Duration tlsReloadInterval = const Duration(hours: 12),
     void Function(String message)? logger,
     AiConfig? aiConfig,
+    bool compression = true,
   }) async {
     final grants =
         tokens ??
@@ -108,15 +109,18 @@ class TestCluster {
         clock: clock ?? const SystemClock(),
         logger: logger,
         aiConfig: aiConfig,
+        compression: compression,
       ),
     );
     await hub.start();
     return TestCluster._(hub, grants);
   }
 
-  /// Connects a node to the hub and waits until it is serving.
+  /// Connects a node to the hub and waits until it is serving. [dial] replaces
+  /// [hubUri] as the address it connects to (a proxy in front of the hub).
   Future<NodeRuntime> startNode({
     required String id,
+    Uri? dial,
     String token = 'node-token',
     String principal = 'node-account',
     Map<String, String> labels = const {},
@@ -129,7 +133,7 @@ class TestCluster {
   }) async {
     final node = NodeRuntime(
       NodeConfig(
-        hubUri: hubUri,
+        hubUri: dial ?? hubUri,
         nodeId: NodeId(id),
         labels: labels,
         credentials: TokenCredentialProvider(
@@ -140,7 +144,9 @@ class TestCluster {
         securityContext: trustContext(),
         onBadCertificate: (cert, host, port) => true,
         heartbeatInterval: const Duration(milliseconds: 200),
-        pingInterval: const Duration(milliseconds: 300),
+        // Also the time a pong may take: with a sub-second value, a large
+        // transfer on a loaded machine gets its connection dropped mid-way.
+        pingInterval: const Duration(seconds: 5),
         autoDetachOnDisconnect: autoDetachOnDisconnect,
         autoDetachTimeout: autoDetachTimeout,
         cleanupInterval: cleanupInterval,
@@ -153,11 +159,18 @@ class TestCluster {
     return node;
   }
 
-  /// Connects an authenticated client to the hub.
+  /// Connects an authenticated client to the hub. [wrap] can put a connection
+  /// that observes or alters the frames around the real one.
   Future<ClientRuntime> connectClient({
     String token = 'admin-token',
     String principal = 'alice',
+    bool compression = true,
+    OmnyShellConnection Function(OmnyShellConnection connection)? wrap,
   }) async {
+    final connect = ioConnectionFactory(
+      securityContext: trustContext(),
+      onBadCertificate: (cert, host, port) => true,
+    );
     final client = ClientRuntime(
       ClientConfig(
         hubUri: hubUri,
@@ -165,10 +178,11 @@ class TestCluster {
           principal: principal,
           token: token,
         ),
-        connectionFactory: ioConnectionFactory(
-          securityContext: trustContext(),
-          onBadCertificate: (cert, host, port) => true,
-        ),
+        connectionFactory: wrap == null
+            ? connect
+            : (uri, {headers}) async =>
+                  wrap(await connect(uri, headers: headers)),
+        compression: compression,
       ),
     );
     _clients.add(client);

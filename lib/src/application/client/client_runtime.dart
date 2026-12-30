@@ -3,6 +3,9 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+// Browser-safe, unlike the rest of omnyhub: the web client uses this file too.
+import 'package:omnyhub/omnyhub_compression.dart' show PayloadCompression;
+
 import '../../domain/auth/principal.dart';
 import '../../domain/backend/pty_spec.dart';
 import '../../domain/backend/shell_family.dart';
@@ -15,6 +18,7 @@ import '../../domain/value_objects/principal_id.dart';
 import '../../infrastructure/auth/credential_provider.dart';
 import '../../infrastructure/transport/transport_factory.dart';
 import '../../protocol/channel.dart';
+import '../../protocol/channel_compression.dart';
 import '../../protocol/channel_multiplexer.dart';
 import '../../protocol/control_message.dart';
 import '../../protocol/omnyshell_connection.dart';
@@ -274,6 +278,11 @@ class ClientConfig {
   /// callers that need to distinguish should track their own intent.
   final void Function()? onDisconnected;
 
+  /// Whether to ask for the output of shell and command sessions compressed
+  /// (default `true`). Has no effect on the web, nor with a Hub or node that
+  /// refuses it or is older than 1.73.0.
+  final bool compression;
+
   /// Creates a client configuration.
   ClientConfig({
     required this.hubUri,
@@ -282,6 +291,7 @@ class ClientConfig {
     this.clock = const SystemClock(),
     this.logger,
     this.onDisconnected,
+    this.compression = true,
   });
 }
 
@@ -563,6 +573,10 @@ class ClientRuntime {
     _ensureConnected();
     final Channel channel = _mux!.open();
     final session = RemoteSession(channel, mode);
+    final compression = config.compression && PayloadCompression.isSupported
+        ? negotiateOutputCompression(PayloadCompression.deflate, mode)
+        : null;
+    if (compression != null) channel.acceptCompressedOutput();
     _connection!.send(
       ControlFrame(
         SessionOpen(
@@ -576,6 +590,7 @@ class ClientRuntime {
           pty: pty,
           resumeSessionId: resumeSessionId,
           shellFamily: shellFamily,
+          compression: compression,
         ),
       ),
     );

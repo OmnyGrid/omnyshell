@@ -26,6 +26,7 @@ import '../../domain/entities/tunnel_info.dart';
 import '../../domain/value_objects/node_id.dart';
 import '../../domain/value_objects/session_id.dart';
 import '../../protocol/channel.dart';
+import '../../protocol/channel_compression.dart';
 import '../../protocol/control_message.dart';
 import '../../protocol/data_opcode.dart';
 import '../../protocol/frame_codec.dart';
@@ -130,6 +131,11 @@ class HubBroker {
   bool get tunnelCachingEnabled =>
       tunnelCacheMaxPerTunnel > 0 && tunnelCacheMaxTotal > 0;
 
+  /// Whether a client and a node may agree to compress session output. When
+  /// `false` the Hub drops the client's request, so the node never sees it.
+  /// The Hub itself neither compresses nor decompresses; it relays.
+  final bool compression;
+
   /// This hub's deterministic UID, advertised in the challenge `hello` so peers
   /// can identify and pin it. Set by [OmnyShellHub] at startup.
   String? hubUid;
@@ -178,6 +184,7 @@ class HubBroker {
     this.tunnelSecurityContext,
     this.tunnelCacheMaxPerTunnel = defaultTunnelCacheMaxPerTunnel,
     this.tunnelCacheMaxTotal = defaultTunnelCacheMaxTotal,
+    this.compression = true,
   }) : startedAt = clock.now(),
        registry = registry ?? NodeRegistry(),
        router = router ?? SessionRouter(),
@@ -497,6 +504,7 @@ class HubBroker {
           pty: route.mode == SessionMode.shell,
           altScreen: opened.altScreen,
           shell: opened.shell,
+          compression: opened.compression,
         ),
       ),
     );
@@ -675,6 +683,9 @@ class HubBroker {
           pty: open.pty,
           resumeSessionId: open.resumeSessionId,
           shellFamily: open.shellFamily,
+          compression: compression
+              ? negotiateOutputCompression(open.compression, open.mode)
+              : null,
         ),
       ),
     );
@@ -1606,6 +1617,7 @@ class HubBroker {
     opcode: frame.opcode,
     channel: channel,
     payload: frame.payload,
+    compressed: frame.compressed,
     version: frame.version,
   );
 
@@ -1824,6 +1836,12 @@ class _TunnelLink {
   /// bytes have been accepted by the OS.
   void onExposerData(DataFrame frame) {
     if (_closed || frame.opcode != DataOpcode.stdout) return;
+    if (frame.compressed) {
+      // Tunnels never agree on compression, and the consumer is a plain TCP
+      // client: it would get the compressed bytes as if they were the data.
+      close(notifyExposer: true, reason: 'protocol_error');
+      return;
+    }
     final payload = frame.payload;
     final relay = _relay;
     if (relay != null) {
